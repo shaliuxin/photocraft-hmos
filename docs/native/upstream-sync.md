@@ -107,6 +107,43 @@ Also re-check any **new upstream module** that reaches for `eframe::wgpu` direct
 has `eframe` optional and links `wgpu` itself, so such a file must use `wgpu::*` (v0.21.0's new
 `canvas/gpu_canvas/compositor_build.rs` needed exactly this).
 
+### v0.22.0 → v0.23.1: structural release, one real conflict
+
+Upstream shipped v0.23.0 and v0.23.1 on the same day (12 Nov 2026); the port jumped straight to
+v0.23.1. This is the largest bump since the patch series was introduced: 220 files added,
+47 removed, 759 modified, and 21 of the 40 patch-owned files changed upstream. `crates/heif`
+and the `crates/ui-egui/src/i18n/*.tsv` catalogs were removed, with translations externalised
+into a new `craft-i18n` git dependency.
+
+Three-way replay (`base` = pristine v0.22.0, `ours` = pristine v0.23.1, `theirs` = validated
+v0.22.0 host tree) still produced **only 1 real conflict** out of 40 files: 15 files were
+untouched upstream (direct host copy), 20 merged automatically, 4 host-added files carried over.
+
+* `crates/ui-egui/src/file_open.rs` — upstream extracted the drop-target decision into a new
+  `target_at()` free function and rewrote `drop_target()` as a thin caller. The host patch only
+  widens `pub(crate)` to `pub` because the adapter calls it across the crate boundary. Take the
+  **upstream implementation and re-apply the host's `pub`**; choosing either side wholesale loses
+  either the new routing logic or the adapter seam. Same pattern as `updates_ui.rs` in the
+  previous bump.
+
+Dependencies did not move (egui 0.37.0 / egui-wgpu 0.37.0 / wgpu 30.0.1 / winit 0.30.13), so
+`wgpu-hal-30.0.1` needed no re-vendoring. craft-libs moved from `1b34eba…` to `6e03f65…` and
+brought `craft-i18n` plus `winprint`; `pins --write` followed by `cargo metadata` (no `--locked`)
+resolved both and rewrote `native/rust/Cargo.lock`.
+
+**Trap: never CRLF-normalise binary files during replay.** A replay script that normalised every
+file in the tree rewrote PNG/TTF/ICNS bytes, producing 48 phantom "changed" files in the
+regenerated diff. Copy binaries byte-for-byte and normalise only the host-owned text files.
+
+After regenerating (a-side = pristine v0.23.1, 40 files, one owner patch per file), applying all
+five patches on pristine v0.23.1 reproduced all 3,315 files byte-for-byte.
+
+**Network note:** the system proxy (`http://192.168.31.250:9090`) answers `git ls-remote` and the
+GitHub REST API, but `git fetch` of large packs and the default `curl -L` download both failed
+with `Recv failure: Connection was reset`. `curl --http1.1 -sSL --retry 5 --retry-all-errors`
+straight against `https://codeload.github.com/<owner>/<repo>/tar.gz/refs/tags/<tag>` succeeded.
+Prefer the tarball route for a new pristine baseline.
+
 ### v0.21.0 → v0.22.0: two real conflicts, no dependency drift
 
 Three-way replay produced 33 clean merges, 4 carried new files, and only **2 files / 2 conflicts**:

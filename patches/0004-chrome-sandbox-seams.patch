@@ -1,5 +1,5 @@
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas.rs b/upstream/photocraft/crates/ui-egui/src/canvas.rs
-index c6ff22853fe42db8cda2bccbe1aaf7eab148aab1..f6678f2658de9005cdb87f92de91be4c3cf9b2e5 100644
+index 91faeb74d49c5600224bbab741e8de75b688a6ad..e9021d35a85262edcf91f54aa26aa8ab3cc1e357 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas.rs
 @@ -13,6 +13,10 @@ use crate::PhotocraftApp;
@@ -14,23 +14,23 @@ index c6ff22853fe42db8cda2bccbe1aaf7eab148aab1..f6678f2658de9005cdb87f92de91be4c
  pub(crate) mod background_redraw;
  pub(crate) mod cam_preview;
 diff --git a/upstream/photocraft/crates/ui-egui/src/file_open.rs b/upstream/photocraft/crates/ui-egui/src/file_open.rs
-index 38965309777c21fc7302492ca7533dc9f4c505ff..2acfefb36d726a00d06c0b3dfe6275729c31bdc3 100644
+index a4f89c416ba0f80d90096d2d4f2d2d75f5f4d6e9..464369f6b72093d0482c0e75e63908ea28d0cfda 100644
 --- a/upstream/photocraft/crates/ui-egui/src/file_open.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/file_open.rs
-@@ -363,7 +363,7 @@ impl PhotocraftApp {
+@@ -441,7 +441,7 @@ impl PhotocraftApp {
      }
  
      /// Where a drop at `at` lands. Over a window or dialog it's neither the canvas nor the tabs.
 -    pub(crate) fn drop_target(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTarget {
 +    pub fn drop_target(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTarget {
-         let Some(p) = at.filter(|p| ctx.layer_id_at(*p).is_none_or(|l| l.order == egui::Order::Background)) else {
-             return DropTarget::Elsewhere;
-         };
+         let uncovered = at.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
+         target_at(at, uncovered, self.tab_strip.as_ref(), self.drop_canvas_rect, self.session.active().is_some())
+     }
 diff --git a/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs b/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs
-index cbe858eba6820f7a9e09f6afc9c74ab98eaa3c82..647d026bd54efbbb05fb2fd351c2bca963ce4933 100644
+index 43e221450437ff5e8958d89cd2c33d5c2172d5a3..fce2c427b728ecccd30189cb5de116a0a87f11b8 100644
 --- a/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs
-@@ -730,6 +730,14 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str)
+@@ -794,6 +794,14 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str)
              crate::prefs_ui::cycle_appearance(app, ctx);
              Some(Ok(Value::Null))
          }
@@ -64,10 +64,10 @@ index aef68d2dd6a28f09fe63e47d82eba836e0991eb8..33e19d2adcb6fb566ba9e264989f2a7c
          let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
          let was_maximized = ctx.data(|d| d.get_temp::<bool>(was_maximized_id())).unwrap_or(false);
 diff --git a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
-index 67c823b5c113d3e30a21fc158b64cc258ee6b9ed..bddeb79b102b7964976c3cc50fc3ca82095cd481 100644
+index 3c3e821caece3e8b1c235aa0d85cc0a6d22da34b..5c36b094e3d35fadebf1dc48839ac5fb0de9cb0c 100644
 --- a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
-@@ -108,6 +108,34 @@ fn show_snap_extras_and_screen_modes_are_state() {
+@@ -151,6 +151,34 @@ fn show_snap_extras_and_screen_modes_are_state() {
      assert_eq!(v["view"]["show"]["layer_edges"], true);
  }
  
@@ -103,7 +103,7 @@ index 67c823b5c113d3e30a21fc158b64cc258ee6b9ed..bddeb79b102b7964976c3cc50fc3ca82
  fn full_screen_and_maximized_never_overlap_on_windows() {
      use egui::ViewportCommand::{Fullscreen, Maximized};
 diff --git a/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs b/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs
-index fd760ec7111b249f2d3679f074f4988e63a6dbb2..df34223249d07e87e09aa58437c50f222b7814dd 100644
+index 7da215f3940e36ed98a6b18db7e0d9e7487c458e..7302efe0feea5b0d9e2c3ba557279d214ca9df3e 100644
 --- a/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs
 @@ -13,6 +13,10 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -118,10 +118,10 @@ index fd760ec7111b249f2d3679f074f4988e63a6dbb2..df34223249d07e87e09aa58437c50f22
          78
      } else if caption_left > 0.0 {
 diff --git a/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs b/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs
-index 7cb98aec55632de57f080c81e1f8bb8f4b61c2f5..7a59dd3b9a796bf4a4be30a4d75ed6d202fa5354 100644
+index 05dbbca1f15031719cf762616603695c44e020f8..06a53004078257bf47797d5643957f4cebb2ba44 100644
 --- a/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs
-@@ -145,6 +145,33 @@ fn caption_buttons_take_the_right_end_and_nothing_overlaps_them() {
+@@ -238,6 +238,33 @@ fn caption_buttons_take_the_right_end_and_nothing_overlaps_them() {
      }
  }
  
@@ -179,10 +179,10 @@ index 69bb92614208c413f3ef1d024dde1d49880bc316..02fab8cb050cfb1a03958358b49f8a57
      }
  }
 diff --git a/upstream/photocraft/crates/ui-egui/src/services.rs b/upstream/photocraft/crates/ui-egui/src/services.rs
-index ffc33bb94c5ea75eba060881ea0aa4c5fc956d41..742ba74b99bb3d31c877a6744718efe85139cde8 100644
+index 6e28f0093886c839ec615d0f40356c9d72d7d528..12af37e6c7629f7a277d5048329837862418ea45 100644
 --- a/upstream/photocraft/crates/ui-egui/src/services.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/services.rs
-@@ -235,6 +235,19 @@ pub(crate) fn plain_raster(doc: &Document) -> Option<&photocraft_doc::Layer> {
+@@ -283,6 +283,19 @@ pub(crate) fn plain_raster(doc: &Document) -> Option<&photocraft_doc::Layer> {
  /// Encode a document: (file bytes, warnings about anything approximated or dropped).
  pub type ExportFn = Box<dyn Fn(&Document, &str, &ExportSettings) -> Result<(Vec<u8>, Vec<String>), String>>;
  
@@ -202,7 +202,7 @@ index ffc33bb94c5ea75eba060881ea0aa4c5fc956d41..742ba74b99bb3d31c877a6744718efe8
  pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
  
  /// What a file on disk looked like when a document last read or wrote it: File › Save asks
-@@ -441,6 +454,38 @@ pub struct Services {
+@@ -499,6 +512,38 @@ pub struct Services {
      pub open_external_svg: Option<OpenExternalSvgFn>,
      /// User-initiated desktop/browser pixel sampling.
      pub screen_pick: Option<screen_picker::Service>,
