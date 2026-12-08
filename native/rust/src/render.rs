@@ -61,6 +61,10 @@ struct GpuRender {
     pub window: Option<std::sync::Arc<Window>>,
     pub color: crate::display_color::DisplayColor,
     health: photocraft_ui_egui::gpu_canvas::DeviceHealth,
+    // 0.24.3 / egui fork 6efc317: RenderState 有了私有字段 device_lost，不能再结构体字面量
+    // 构造；唯一公开入口是 RenderState::create。宿主经 WgpuSetup::Existing 复用自建 wgpu
+    // 对象，渲染器取自 RenderState（与 GpuRender.renderer 同一 Arc，保持单渲染器）。
+    render_state: egui_wgpu::RenderState,
 }
 impl GpuRender {
     pub fn new(window: Arc<Window>, w: u32, h: u32, request_p3: bool) -> Result<Self, String> {
@@ -118,11 +122,27 @@ impl GpuRender {
             },
             &[],
         );
-        let renderer = Arc::new(egui::mutex::RwLock::new(egui_wgpu::Renderer::new(
-            &device,
-            config.format,
+        // 0.24.3 / egui fork 6efc317: RenderState 增加了私有字段 device_lost，不能再结构体
+        // 字面量构造；唯一公开入口是 RenderState::create。宿主经 WgpuSetup::Existing 复用
+        // 自建的 wgpu 对象；渲染器取自 RenderState（与下面存的 GpuRender.renderer 同一
+        // Arc，保持「单渲染器」不变量：宿主 render_jobs 与 app 的 egui 绘制共用它）。
+        // target_format 由 create 内部按 preferred_framebuffer_format 选定（首个
+        // Rgba8Unorm|Bgra8Unorm），与上面 config.format 的选择规则一致，值相同。
+        let mut wgpu_config = egui_wgpu::WgpuConfiguration::default();
+        wgpu_config.wgpu_setup = egui_wgpu::WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting {
+            instance: instance.clone(),
+            adapter: adapter.clone(),
+            device: device.clone(),
+            queue: queue.clone(),
+        });
+        let render_state = pollster::block_on(egui_wgpu::RenderState::create(
+            &wgpu_config,
+            &instance,
+            Some(&surface),
             Default::default(),
-        )));
+        ))
+        .map_err(|e| e.to_string())?;
+        let renderer = render_state.renderer.clone();
         let health = photocraft_ui_egui::gpu_canvas::DeviceHealth::watch(&device);
         Ok(Self {
             children: HashMap::new(),
@@ -138,20 +158,13 @@ impl GpuRender {
             window: Some(window),
             color,
             health,
+            render_state,
         })
     }
     pub fn egui_render_state(&self) -> egui_wgpu::RenderState {
-        egui_wgpu::RenderState {
-            adapter: self.adapter.clone(),
-            available_adapters: vec![self.adapter.clone()],
-            instance: self.instance.clone(),
-            device: self.device.clone(),
-            queue: self.queue.clone(),
-            target_format: self.config.format,
-            // 0.37 moved present mode and frame latency out of RenderState into
-            // WgpuConfiguration; this host drives its own wgpu Surface, so nothing to pass.
-            renderer: self.renderer.clone(),
-        }
+        // 0.24.3: RenderState 私有字段使其无法字面量构造；new() 里经 RenderState::create
+        // 建好并存入 self.render_state，这里克隆返回（renderer 与 self.renderer 同一 Arc）。
+        self.render_state.clone()
     }
     pub fn resize(&mut self, w: u32, h: u32) -> Result<(), String> {
         if w == 0 || h == 0 {

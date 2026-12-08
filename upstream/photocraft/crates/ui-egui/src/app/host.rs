@@ -9,52 +9,37 @@
 //! [`PhotocraftApp::host_logic`], then [`PhotocraftApp::host_ui`]. Keep `host_ui` last, and call
 //! it exactly once per frame that ran `host_input`: it closes the frame's stage record.
 
-use super::{PhotocraftApp, gpu_canvas, shortcuts, stylus, titlebar, widgets, wheel_nav};
+use super::{PhotocraftApp, gpu_canvas, native_menu, shortcuts, stylus};
 
 impl PhotocraftApp {
     /// Input: the events the host collected since the previous frame, adjusted in place.
     ///
-    /// Everything here rewrites the events the widgets will see, so it must run before any
-    /// widget: the host's own title-bar handling, then the shortcuts that turn clipboard keys
-    /// into text, then the events the control channel injected.
+    /// The adjustments the desktop's `raw_input_hook` runs, in the same order, so a shell without
+    /// eframe hands the widgets exactly what the eframe host would: the framework's pre-input
+    /// pass, the installed-font and tablet drains, the caption fix, the native menu, the
+    /// clipboard keys, the stale-input withdrawal and the pen contacts.
     pub fn host_input(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
-        // Drain the platform's optional WinTab queue before the frame's input is processed
-        // (v0.21.0). A shell with no tablet simply leaves the service unset.
+        self.framework_before_input(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
-            tablet_poll(raw_input.focused);
+            tablet_poll(ctx, raw_input);
         }
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#2246).
         if let Some(window_frame) = self.services.window_frame.as_mut() {
             window_frame();
         }
-        // Native menu key equivalents become the key presses they were (see `native_menu`).
-        if let Some(menu) = self.services.native_menu.as_mut() {
-            menu.raw_input(raw_input);
-        }
-        // While a text field of a floating panel's own window has the keyboard, the dock area
-        // hands that window the text keys in this input and converts them there.
-        if craft_ui::docking::typing_window(ctx).is_none() {
-            shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
-        }
-        // Windows precision touchpads and some Linux Wayland compositors send pinches
-        // as fractional Ctrl + wheel rather than a native Zoom event (#4566).
-        // Leave Ctrl+whole-notch mouse scrolling alone, and honour the pinch preference.
-        if cfg!(any(target_os = "windows", target_os = "linux")) && self.session.prefs().enhanced_controls.zoom_with_trackpad_pinch {
-            wheel_nav::fold_legacy_pinch(ctx, raw_input);
-        }
-        self.inject_synthetic(ctx, raw_input);
-        // After the control channel's own events (`ui.type`) join the OS's, before any widget.
-        widgets::cap_text_events(&mut raw_input.events);
-        self.control_click.normalize(&mut raw_input.events, cfg!(target_os = "macos"));
+        // Native menu clicks become the commands they fire (see `native_menu`).
+        native_menu::poll(self, ctx);
+        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.withdraw_stale_input(ctx);
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);
-        if self.custom_titlebar {
-            titlebar::release_after_os_resize(ctx, raw_input);
-        }
-        // The OS's moves and the control channel's (injected just above).
+        // The OS's moves.
         let moves = raw_input.events.iter().filter(|e| matches!(e, egui::Event::PointerMoved(_))).count();
         self.perf.stage.start(frame_start, moves);
     }
@@ -62,24 +47,24 @@ impl PhotocraftApp {
     /// Logic: the frame's work before anything is drawn (commands, jobs, documents, prefs).
     pub fn host_logic(&mut self, ctx: &egui::Context) {
         self.logic_frame(ctx, None);
-        self.finish_type_reset_logic(ctx);
     }
 
     /// The UI pass: draw the editor into a full-window `Ui` and close the frame's stage record.
     pub fn host_ui(&mut self, ui: &mut egui::Ui) {
         self.ui_frame(ui, None);
-        self.finish_type_reset_pass(ui.ctx());
     }
 
-    /// Closing the window: keep what the app remembers across runs and answer pending captures.
-    /// A host calls this once, after its last frame; the desktop reaches it through `on_exit`.
+    /// Closing the window: the body the desktop's `on_exit` runs — save what the app remembers
+    /// across runs, close the control channel, and fire the host's exit hook. A host calls this
+    /// once, after its last frame.
     pub fn host_exit(&mut self) {
         if let Err(err) = super::tool_memory::save_on_exit(self) {
-            log::warn!("Preferences: could not save the final tool selection: {err}");
+            log::warn!("Preferences: could not save the final tool state: {err}");
         }
-        // Release a pending screenshot's image budget and answer its control request; the
-        // callback is inert afterwards (it holds only a weak slot).
-        let finished = self.captures.cancel_all("the application is closing");
-        self.finish_captures(finished);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.close_control();
+        if let Some(at_exit) = self.services.at_exit.take() {
+            at_exit();
+        }
     }
 }

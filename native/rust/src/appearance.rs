@@ -1,10 +1,12 @@
 //! HarmonyOS colour scheme (Configuration.colorMode) for PhotoCraft's Auto appearance mode.
 //!
 //! ArkTS publishes `dark` / `light` at init and on `onConfigurationUpdate`. The native worker
-//! stores the latest value for [`photocraft_ui_egui::Services::system_theme`] and egui RawInput.
+//! stores the latest value; the frame loop feeds it to egui RawInput, and the app's frame logic
+//! applies it to the chrome. egui's own repaint callback wakes the worker on a change, so no
+//! explicit wake handle is needed here.
 
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicU8, Ordering},
 };
 
@@ -15,14 +17,12 @@ const LIGHT: u8 = 2;
 #[derive(Clone)]
 pub struct Appearance {
     value: Arc<AtomicU8>,
-    wake: Arc<OnceLock<egui::Context>>,
 }
 
 impl Appearance {
     pub fn new(initial: Option<egui::Theme>) -> Self {
         let appearance = Self {
             value: Arc::new(AtomicU8::new(code_of(initial))),
-            wake: Arc::new(OnceLock::new()),
         };
         appearance
     }
@@ -32,12 +32,7 @@ impl Appearance {
     }
 
     pub fn publish(&self, theme: Option<egui::Theme>) {
-        let code = code_of(theme);
-        if self.value.swap(code, Ordering::Relaxed) != code
-            && let Some(ctx) = self.wake.get()
-        {
-            ctx.request_repaint();
-        }
+        self.value.swap(code_of(theme), Ordering::Relaxed);
     }
 
     pub fn publish_token(&self, token: &str) {
@@ -46,15 +41,6 @@ impl Appearance {
 
     pub fn current(&self) -> Option<egui::Theme> {
         decode(self.value.load(Ordering::Relaxed))
-    }
-
-    pub fn service(&self) -> photocraft_ui_egui::SystemThemeFn {
-        let value = Arc::clone(&self.value);
-        let wake = Arc::clone(&self.wake);
-        Box::new(move |ctx| {
-            let _ = wake.set(ctx.clone());
-            decode(value.load(Ordering::Relaxed))
-        })
     }
 }
 

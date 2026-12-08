@@ -14,25 +14,23 @@ fn persisted_theme_and_live_changes_reach_the_host_after_logic() {
     let mut app = PhotocraftApp::new(
         photocraft_engine::Session::new(),
         Services {
-            load_prefs: Some(Box::new(|| {
-                Some(r#"{"interface":{"theme":"studioLight"}}"#.into())
-            })),
             ..Default::default()
         },
     );
     let mut sync = ChromeSync::default();
     let raw = egui::RawInput::default();
     let _ = ctx.run_logic(&raw, |ctx| app.host_logic(ctx));
-    assert_eq!(sync.update(app.ui.theme).as_deref(), Some("#F6F6F8"));
-    assert_eq!(sync.update(app.ui.theme), None);
+    // 0.24.1: the suite default is Pro (Medium Gray), whose chrome is #535353.
+    assert_eq!(sync.update(&app.ui.theme).as_deref(), Some("#535353"));
+    assert_eq!(sync.update(&app.ui.theme), None);
     app.run(
         "prefs.set",
         serde_json::json!({"values":{"interface.theme":"studio"}}),
     )
     .unwrap();
     let _ = ctx.run_logic(&raw, |ctx| app.host_logic(ctx));
-    assert_eq!(sync.update(app.ui.theme).as_deref(), Some("#141415"));
+    assert_eq!(sync.update(&app.ui.theme).as_deref(), Some("#141415"));
     sync.invalidate(); // A new surface or foreground transition must repaint the window.
-    assert_eq!(sync.update(app.ui.theme).as_deref(), Some("#141415"));
-    assert_eq!(sync.update(app.ui.theme), None);
+    assert_eq!(sync.update(&app.ui.theme).as_deref(), Some("#141415"));
+    assert_eq!(sync.update(&app.ui.theme), None);
 }

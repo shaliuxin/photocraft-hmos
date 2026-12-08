@@ -2,7 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use egui_kittest::{Harness, kittest::Queryable};
-use photocraft_ui_egui::{PhotocraftApp, i18n, menu_keys};
+use photocraft_ui_egui::{PhotocraftApp, i18n};
 
 #[test]
 fn native_first_launch_follows_os_ui_preferences() {
@@ -18,16 +18,21 @@ fn native_first_launch_follows_os_ui_preferences() {
     eprintln!("native UI-language preferences: {tags:?}; resolved: {}", expected.code());
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(photocraft_engine::Session::new(), Default::default())
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
     });
     h.run_steps(4);
     assert_eq!(h.state().session.prefs().interface.language, "auto");
     assert_eq!(i18n::current(), expected, "native language preferences: {tags:?}");
-    // The File heading is shown through `menu_keys::localized`, which appends a Windows-style
-    // mnemonic suffix to labels with no typeable letter (e.g. "文件(F)", #5863). So query the
-    // exact label the bar draws for "File", not the bare translation (kittest's `query_by_label`
-    // is an exact match, so "文件" alone would never find "文件(F)").
-    let file_label = i18n::tr(expected, "File").to_string();
-    let (shown, _) = menu_keys::localized(&[file_label], &["File"], &[Some('F')]);
-    assert!(h.query_by_label(&shown[0]).is_some(), "the first-launch menu must use the OS UI language (File heading {shown:?})");
+    // The craft menu bar appends the English label's letter in parentheses after a title with
+    // no ASCII letter or digit ("文件(F)", as Windows menus do in those languages; see
+    // craft-libs' `menu::bar::keys`). Mirror that suffix here so the query matches the label
+    // the bar draws: kittest's `query_by_label` is an exact match, so "文件" alone would never
+    // find "文件(F)".
+    let bare = i18n::tr(expected, "File");
+    let shown = if bare.chars().any(|c| c.is_ascii_alphanumeric()) {
+        bare.to_owned()
+    } else {
+        format!("{bare}(F)")
+    };
+    assert!(h.query_by_label(&shown).is_some(), "the first-launch menu must use the OS UI language (File heading {shown:?})");
 }

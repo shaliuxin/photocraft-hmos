@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{Cursor, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 
 #[test]
@@ -56,6 +57,8 @@ fn io_errors_are_reported_without_partial_success() {
     );
 }
 
+// Needs a real POSIX descriptor to hand to `duplicate`; skipped elsewhere.
+#[cfg(unix)]
 #[test]
 fn retained_descriptor_opens_a_valid_image_larger_than_256_mib_after_original_close() {
     // A small valid BMP with a sparse trailing region isolates the input-byte limit

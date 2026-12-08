@@ -169,9 +169,8 @@ fn canvas_type_session_opens_ime_and_accepts_composition_and_unicode_deletion() 
         session: "test-type".into(),
         created: false,
         mask: false,
-        dragging: false,
-        resize: None,
-        preedit: None,
+        // 0.24.1: TextEdit dropped dragging/resize/preedit; the framework editor owns
+        // composition state now.
     });
     let rect = egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(1., 24.));
     let mut output = egui::PlatformOutput::default();
@@ -220,9 +219,9 @@ fn canvas_type_session_opens_ime_and_accepts_composition_and_unicode_deletion() 
             events,
             ..Default::default()
         };
-        let mut frame = ctx.run_ui(raw, |ui| {
-            photocraft_ui_egui::type_tool::handle_keys(&mut app, ui.ctx());
-        });
+        // 0.24.1: type_tool::handle_keys is gone; IME events are consumed by the
+        // framework editor during a full app frame (host_logic + host_ui).
+        let mut frame = super::super::editor_frame(&ctx, &mut app, raw);
         frame.textures_delta.clear();
         let LayerContent::Text(value) = &app
             .session

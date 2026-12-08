@@ -24,6 +24,8 @@ mod form_factor;
 mod export_write;
 #[cfg(any(target_env = "ohos", test))]
 mod drop_import;
+#[cfg(any(target_env = "ohos", test))]
+mod files;
 #[cfg(feature = "host-recovery-test")]
 mod fault_injection;
 mod file_open;
@@ -50,6 +52,10 @@ mod working_directory;
 use photocraft_ui_egui::PhotocraftApp;
 #[cfg(target_env = "ohos")]
 use photocraft_ui_egui::Services;
+#[cfg(target_env = "ohos")]
+use photocraft_engine::{color_cmds::ColorExt, print_cmds::PrintExt};
+#[cfg(target_env = "ohos")]
+use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 use std::{
     sync::{OnceLock, mpsc},
@@ -113,14 +119,30 @@ fn send(message: Message) {
 }
 #[cfg(target_env = "ohos")]
 fn services(
-    files: &str,
+    files_dir: &str,
     documents_dir: &str,
-    documents: std::sync::Arc<std::sync::Mutex<documents::Documents>>,
     appearance: &appearance::Appearance,
+    drop_pos: &drop_import::DropPos,
 ) -> Services {
-    let load = std::path::Path::new(files).join("native-preferences.json");
-    let save = load.clone();
+    // 0.24.1 routes every file pick through craft's host::Files trait; the ArkTS side
+    // already implements each dialog (open / import / save_default / folder / write).
+    let harmony_files: Arc<dyn craft::host::Files> = Arc::new(files::HarmonyFiles::new(files_dir));
+    // Saved preferences: craft's settings store (config.toml), with the 0.23.1
+    // native-preferences.json migrated in by the worker before this runs.
+    let (store, report) = craft::settings::SettingsStore::open_with(
+        photocraft_engine::prefs::store_options(Some(std::path::Path::new(files_dir))),
+    );
+    let settings = Some((store, report));
+    // Owned copy of the private sandbox root for the save writer closure ('static).
+    let private_prefix = files_dir.to_string();
     Services {
+        files: Some(harmony_files),
+        settings,
+        cursor_pos: Some(drop_pos.service()),
+        // The engine drains both inboxes every frame: open_bytes (inbox) and the
+        // place / drop routing (place_inbox, file_open.rs queue_web_places).
+        inbox: Some(Arc::new(Mutex::new(Vec::new()))),
+        place_inbox: Some(Arc::new(Mutex::new(Vec::new()))),
         import: Some(Box::new(move |name, bytes, opts| {
             photocraft_io::import_with_options(name, bytes, opts)
                 .map(|r| (r.document, r.warnings))
@@ -139,66 +161,6 @@ fn services(
                 .map(|r| (r.bytes, r.warnings))
                 .map_err(|e| e.to_string())
         })),
-        pick_open: Some(Box::new(move || match bridge::request("open", "", &[]) {
-            Ok((name, bytes)) => Some((name, Ok(bytes))),
-            Err(e) if e == "cancelled" => None,
-            Err(e) => Some(("file".into(), Err(e))),
-        })),
-        // File › Import / presets / scripts / path_pick staging: skip the files-vs-gallery
-        // chooser and open DocumentViewPicker directly (see Index.importFile).
-        pick_import: Some(Box::new(move || match bridge::request("import", "", &[]) {
-            Ok((name, bytes)) => Some((name, Ok(bytes))),
-            Err(e) if e == "cancelled" => None,
-            Err(e) => Some(("file".into(), Err(e))),
-        })),
-        always_pick_save: true,
-        default_save: Some(Box::new(move |doc, source| {
-            if let Some(path) = documents
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .existing(doc.id.0, source)
-            {
-                return Ok(path);
-            }
-            let stem = doc
-                .name
-                .rsplit_once('.')
-                .map_or(doc.name.as_str(), |(stem, _)| stem);
-            let (name, _) = bridge::request("save_default", &format!("{stem}.psd"), &[])?;
-            documents
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .select(doc.id.0, &name)
-        })),
-        pick_save: Some(Box::new(|suggested| {
-            match bridge::request("save_select", suggested, &[]) {
-                Ok((name, _)) => Some(name),
-                Err(e) => {
-                    if e != "cancelled" {
-                        bridge::notify(0, "error", &e, &[]);
-                    }
-                    None
-                }
-            }
-        })),
-        // Folders come from the system file manager (FOLDER mode on 2in1). Tablets have no
-        // folder picker: ArkTS copies picked files into a fresh sandbox folder for input, and
-        // offers the app's document folder for output. The answer is granted to the engine.
-        pick_folder: Some(Box::new(|output| {
-            match bridge::request("folder", if output { "output" } else { "input" }, &[]) {
-                Ok((path, _)) => {
-                    sandbox_paths::grant(&path);
-                    Some(Ok(path))
-                }
-                Err(e) if e == "cancelled" => None,
-                Err(e) => Some(Err(e)),
-            }
-        })),
-        // A sandboxed app has no paths to the user's files: path fields use the pickers.
-        path_pickers_only: true,
-        sandbox_dir: Some(files.to_string()),
-        // DOWNLOAD document folder (`~/Downloads/<bundle>`), or filesDir/Documents fallback.
-        documents_dir: Some(documents_dir.to_string()),
         // History Log text file: only inside the sandbox or a granted folder.
         append_text: Some(Box::new(|path, text| {
             use std::io::Write;
@@ -210,26 +172,23 @@ fn services(
                 .and_then(|mut f| f.write_all(text.as_bytes()))
                 .map_err(|e| format!("{path}: {e}"))
         })),
-        write: Some(Box::new(move |name, bytes| {
-            bridge::request("write", name, bytes).map(|_| ())
+        // UI-layer save writer (File › Save / Save As / Ctrl+S). Private sandbox
+        // paths (filesDir, its stage-open staging copies, the Documents fallback)
+        // are writable natively; public download paths must go through the
+        // CoreFileKit bridge (`write`), which owns the granted file descriptors.
+        // Missing this field makes every save fail with "no writer configured".
+        write: Some(Box::new(move |name: &str, bytes: &[u8]| {
+            if name.starts_with(&private_prefix) {
+                sandbox_paths::check(name)?;
+                std::fs::write(name, bytes).map_err(|e| format!("{name}: {e}"))
+            } else {
+                bridge::request("write", name, bytes).map(|_| ())
+            }
         })),
         open_url: Some(Box::new(|url| {
             bridge::notify(0, "url", url, &[]);
             Ok(())
         })),
-        load_prefs: Some(Box::new(move || {
-            std::fs::read_to_string(&load).ok().or_else(|| {
-                // First launch on HarmonyOS: ArkUI Pro Light/Dark, following the system colour scheme.
-                Some(
-                    r#"{"interface":{"appearanceMode":"auto","lightTheme":"arkuiProLight","darkTheme":"arkuiProDark"}}"#
-                        .into(),
-                )
-            })
-        })),
-        save_prefs: Some(Box::new(move |text| {
-            photocraft_format::atomic_write(&save, text.as_bytes()).map_err(|e| e.to_string())
-        })),
-        system_theme: Some(appearance.service()),
         ..Default::default()
     }
 }
@@ -501,6 +460,24 @@ pub extern "C" fn pc_close() {
 unsafe extern "C" {
     fn pc_request_vsync();
 }
+
+/// Install the host's on-demand CJK font loader for `language`, replacing whatever the
+/// engine installed during the startup pass (its system scan finds no CJK faces on
+/// HarmonyOS). The language code follows the app's current UI language; the worker
+/// re-runs this whenever the language changes, because the engine re-installs its own
+/// loader on a language change (theme.rs install_fonts).
+#[cfg(target_env = "ohos")]
+fn install_host_fonts(ctx: &egui::Context, language: &str) {
+    let han = craft::ui::fonts::han_for_locale(
+        language,
+        photocraft_ui_egui::cjk_fonts::os_locale(),
+    );
+    craft::ui::fonts::OnDemandFonts::new(
+        Arc::new(files::OhosCandidates),
+        han,
+    )
+    .install(ctx);
+}
 #[cfg(target_env = "ohos")]
 fn worker(config: Config, rx: mpsc::Receiver<Message>) {
     bridge::notify(0, "stage", "Rust worker entered", &[]);
@@ -526,7 +503,9 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
     sandbox_paths::init(&[config.files.as_str(), document_files.as_str()]);
     export_write::install(&config.files);
     // Default batch/export output: ~/Downloads/<bundle>/{processed,batch,...}.
-    photocraft_ui_egui::path_pick::ensure_output_subdirs(std::path::Path::new(document_files));
+    for sub in ["processed", "batch", "corrected", "exports", "droplet-output", "package"] {
+        let _ = std::fs::create_dir_all(std::path::Path::new(document_files).join(sub));
+    }
     let profiles = std::path::Path::new(&config.files).join("icc");
     if let Err(error) = std::fs::create_dir_all(&profiles) {
         let message = format!("ICC folder {}: {error}", profiles.display());
@@ -550,22 +529,27 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
     PhotocraftApp::setup_context(&ctx, Default::default());
     bridge::notify(0, "stage", "egui context ready", &[]);
     let appearance = appearance::Appearance::from_token(&config.system_theme);
+    let drop_pos = drop_import::DropPos::new();
     let mut app = PhotocraftApp::new(
         photocraft_engine::Session::new(),
-        services(&config.files, document_files, documents.clone(), &appearance),
+        services(
+            &config.files,
+            document_files,
+            &appearance,
+            &drop_pos,
+        ),
     );
+    // 0.24.1 has no `window_fullscreen` service field: the host drives the ArkTS
+    // full screen dialog itself, through the app's Screen Mode (frame.rs binds it to
+    // the window state) and the fullscreen bridge messages ArkTS reports.
     let host_fullscreen = fullscreen::Fullscreen::default();
-    if config.fullscreen {
-        app.services.window_fullscreen = Some(host_fullscreen.service(|kind| {
-            bridge::notify(0, fullscreen::NOTIFY_KIND, kind, &[]);
-        }));
-    }
+    let mut fullscreen_asked = false;
     // Native file opens and drag imports must decode off the render worker so the
     // editor keeps drawing the opening tab and its progress indicator.
     app.background_jobs = true;
     // 0.18 prints through Session::print_spooler (the sandbox print portal slot): the job
     // goes to the ArkTS side, which shows the system print sheet.
-    app.session.print_spooler = Some(photocraft_engine::print_cmds::Spooler {
+    *app.session.print_spooler_mut() = Some(photocraft_engine::print_cmds::Spooler {
         name: "harmonyos",
         preferred: true,
         run: std::sync::Arc::new(|job| {
@@ -589,15 +573,13 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
     photocraft_ui_egui::i18n::set_current(photocraft_ui_egui::i18n::Lang::from_pref(
         &app.session.prefs().interface.language,
     ));
-    for (script, name) in [
-        ("zh-hans", "HarmonyOS_Sans_SC.ttf"),
-        ("zh-hant", "HarmonyOS_Sans_TC.ttf"),
-    ] {
-        if let Ok(data) = std::fs::read(format!("/system/fonts/{name}")) {
-            photocraft_ui_egui::cjk_fonts::store_host_cjk_font(script, data);
-        }
-    }
-    photocraft_ui_egui::cjk_fonts::reapply_host_fonts(&ctx);
+    // 0.24.1 installs its on-demand font loader during the startup pass; craft's
+    // system scan finds no CJK faces on HarmonyOS (no fontconfig, no Noto/WQY), so
+    // the host installs its own loader over the startup one. The engine re-installs
+    // its loader on language changes (theme.rs install_fonts), which the frame loop
+    // undoes again whenever the language moves.
+    let mut last_lang = photocraft_ui_egui::i18n::current().code().to_string();
+    install_host_fonts(&ctx, &last_lang);
     bridge::notify(0, "stage", "fonts ready", &[]);
     ctx.set_request_repaint_callback(|info| send(Message::Wake(info.delay)));
     app.perf.gpu_info.canvas = "cpu".into();
@@ -672,7 +654,7 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
                         visible = w > 0 && h > 0;
                         let initialize_gpu = render.egui_render_state().is_none();
                         render.bind(render::Window(ptr), w, h)?;
-                        render.color().install(&mut app.session.color);
+                        render.color().install(app.session.color_mut());
                         if initialize_gpu && let Some(rs) = render.egui_render_state() {
                             app.perf.gpu_info.set_adapter(&rs.adapter.get_info());
                             app.perf.gpu_info.selected = "gl".into();
@@ -845,10 +827,21 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
                         }
                         if value.kind == fullscreen::INPUT_KIND {
                             let changed = host_fullscreen.report(&value.text);
-                            // The window is the truth: Screen Mode follows it, so the chrome and the
-                            // menu agree even when the system leaves full screen by itself. A no-op
-                            // when the app just asked for that state.
-                            photocraft_ui_egui::window_fullscreen::adopt(&mut app, &ctx, host_fullscreen.active());
+                            // The window is the truth: Screen Mode follows it, so the chrome
+                            // and the menu agree even when the system leaves full screen by
+                            // itself. A no-op when the app just asked for that state.
+                            let on = host_fullscreen.active();
+                            if on {
+                                // Keep a FullScreenWithMenuBar selection: only the plain
+                                // Standard mode becomes a real full screen.
+                                if app.ui.view.screen_mode
+                                    == craft::ui::shell::ScreenMode::Standard
+                                {
+                                    app.ui.view.screen_mode = craft::ui::shell::ScreenMode::FullScreen;
+                                }
+                            } else if app.ui.view.screen_mode != craft::ui::shell::ScreenMode::Standard {
+                                app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
+                            }
                             if changed {
                                 ctx.request_repaint();
                                 deadline = Some(Instant::now());
@@ -878,15 +871,28 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
                         deadline = Some(Instant::now());
                     }
                     Message::Drop(name, data, x, y) => {
-                        drop_import::receive(&mut app, &ctx, name, data, x, y)?;
+                        drop_import::receive(&mut app, &ctx, &drop_pos, name, data, x, y)?;
                         deadline = Some(Instant::now());
                     }
                     Message::DropFile(name, file, x, y) => {
-                        drop_import::receive(&mut app, &ctx, name, file_open::read(file)?, x, y)?;
+                        drop_import::receive(
+                            &mut app,
+                            &ctx,
+                            &drop_pos,
+                            name,
+                            file_open::read(file)?,
+                            x,
+                            y,
+                        )?;
                         deadline = Some(Instant::now());
                     }
                     Message::Close => {
                         bridge::resume();
+                        // Preferences are written by the engine's per-frame tick; make sure
+                        // the last write reaches disk before the worker tears down.
+                        if let Some((store, _)) = app.services.settings.as_mut() {
+                            let _ = store.flush();
+                        }
                         close = true;
                         deadline = Some(Instant::now());
                     }
@@ -943,6 +949,13 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
                             viewport.events.push(egui::ViewportEvent::Close);
                             close = false;
                         }
+                        // The engine re-installs its own font loader whenever the UI language
+                        // changes (theme.rs install_fonts); put the host loader back.
+                        let lang = photocraft_ui_egui::i18n::current().code().to_string();
+                        if lang != last_lang {
+                            last_lang = lang;
+                            install_host_fonts(&ctx, &last_lang);
+                        }
                         app.host_input(&ctx, &mut raw);
                         // 保存物理像素而非换算结果，确保界面缩放后仍正确避让系统三键。
                         app.host_titlebar = chrome::titlebar_geometry(
@@ -973,8 +986,25 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
                             bridge::notify(0, "url", url, &[]);
                         }
                         // Preferences and menu actions have applied the theme by this point.
-                        if let Some(color) = chrome.update(app.ui.theme) {
+                        if let Some(color) = chrome.update(&app.ui.theme) {
                             bridge::notify(0, "chrome", &color, &[]);
+                        }
+                        // Full screen is only offered where the host window can leave the
+                        // windowed mode (config.fullscreen; false on 2in1, where the
+                        // window chrome owns the window). The ask mirrors the app's
+                        // Screen Mode; ArkTS reports the real state back.
+                        if config.fullscreen {
+                            let want = app.ui.view.screen_mode
+                                != craft::ui::shell::ScreenMode::Standard;
+                            if want != fullscreen_asked {
+                                fullscreen_asked = want;
+                                bridge::notify(
+                                    0,
+                                    fullscreen::NOTIFY_KIND,
+                                    if want { fullscreen::ENTER } else { fullscreen::EXIT },
+                                    &[],
+                                );
+                            }
                         }
                         // Texture deltas apply in pass order: start-up atlas, child windows
                         // (they ran inside the root pass), then the root pass itself.

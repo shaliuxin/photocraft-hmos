@@ -1,4 +1,5 @@
 use super::*;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_ui_egui::{PhotocraftApp, Services};
 use serde_json::json;
 
@@ -12,20 +13,20 @@ fn output_profile_tracks_native_declaration_without_changing_document() {
     let original = app.session.active().unwrap().doc.icc_profile.clone();
     DisplayColor::new(true)
         .unwrap()
-        .install(&mut app.session.color);
+        .install(app.session.color_mut());
     let doc = &app.session.active().unwrap().doc;
-    assert!(app.session.color.canvas_display(doc).unwrap().is_identity());
-    let status = app.session.color.monitor_status();
+    assert!(app.session.color().canvas_display(doc).unwrap().is_identity());
+    let status = app.session.color().monitor_status();
     assert_eq!(status.source, "auto");
     assert!(status.profile_name.unwrap().contains("HarmonyOS output"));
     DisplayColor::new(false)
         .unwrap()
-        .install(&mut app.session.color);
+        .install(app.session.color_mut());
     let doc = &app.session.active().unwrap().doc;
-    assert!(!app.session.color.canvas_display(doc).unwrap().is_identity());
+    assert!(!app.session.color().canvas_display(doc).unwrap().is_identity());
     assert_eq!(doc.icc_profile, original);
     assert_eq!(
-        app.session.color.monitor().content_hash(),
+        app.session.color().monitor().content_hash(),
         Builtin::Srgb.profile().content_hash()
     );
 }
@@ -71,27 +72,10 @@ fn tagged_canvas_is_not_converted_twice_and_partial_ui_updates_are_converted() {
     assert_eq!(img.pixels, vec![p3.ui_color(Color32::RED)]);
 }
 
-#[test]
-fn actual_cpu_canvas_is_tagged_as_display_pixels() {
-    let ctx = Context::default();
-    PhotocraftApp::setup_context(&ctx, Default::default());
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    app.run("file.new", json!({"width": 16, "height": 16}))
-        .unwrap();
-    DisplayColor::new(true)
-        .unwrap()
-        .install(&mut app.session.color);
-    let (texture, _) =
-        photocraft_ui_egui::canvas::ensure_texture(&mut app, &ctx, 0, Some(1)).unwrap();
-    assert!(
-        ctx.tex_manager()
-            .read()
-            .meta(texture)
-            .unwrap()
-            .name
-            .starts_with(photocraft_ui_egui::canvas::DISPLAY_TEXTURE_PREFIX)
-    );
-}
+// 0.24.1 removed canvas::ensure_texture and no longer names CPU canvas textures with
+// DISPLAY_TEXTURE_PREFIX (the constant remains for hosts that sweep textures), so the
+// old `actual_cpu_canvas_is_tagged_as_display_pixels` test has no upstream counterpart.
+// The DisplayColor transformation itself is still covered by the tests above.
 
 #[test]
 fn old_host_config_defaults_to_srgb() {

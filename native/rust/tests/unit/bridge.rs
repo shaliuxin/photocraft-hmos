@@ -13,24 +13,34 @@ fn cancellation_wakes_waiters_and_rejects_new_requests() {
 }
 
 #[test]
-fn invalid_replies_wake_waiters_and_file_reply_retains_original_descriptor() {
-    use std::io::{Seek, SeekFrom, Write};
-    use std::os::fd::AsRawFd;
+fn malformed_reply_calls_wake_waiters_with_an_error() {
     use std::time::Duration;
     let _guard = TEST_LOCK.lock().unwrap();
     resume();
-    for id in 50..53 {
+    for id in 50..52 {
         let (tx, rx) = mpsc::channel();
         pending().lock().unwrap().insert(id, tx);
         unsafe {
             match id {
                 50 => crate::pc_reply(id, true, std::ptr::null(), 1, std::ptr::null(), 0),
-                51 => crate::pc_reply(id, true, b"x".as_ptr(), 1, std::ptr::null(), 1),
-                _ => crate::pc_reply_file(id, b"x".as_ptr(), 1, -1),
+                _ => crate::pc_reply(id, true, b"x".as_ptr(), 1, std::ptr::null(), 1),
             }
         }
         assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
     }
+    resume();
+}
+
+// `pc_reply_file` carries a raw POSIX file descriptor across the FFI boundary, so
+// this path only exists on Unix targets.
+#[cfg(unix)]
+#[test]
+fn file_reply_retains_the_original_descriptor() {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+    let _guard = TEST_LOCK.lock().unwrap();
+    resume();
     let path = std::env::temp_dir().join(format!("photocraft-reply-file-{}", std::process::id()));
     let mut file = std::fs::OpenOptions::new()
         .read(true)

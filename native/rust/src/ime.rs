@@ -60,7 +60,7 @@ pub fn reveal_canvas_caret(
     else {
         return false;
     };
-    let Some(xform) = photocraft_ui_egui::canvas::ViewXform::active(app) else {
+    let Some(xform) = photocraft_ui_egui::canvas::active_view(app) else {
         return false;
     };
     let visible = xform.rect.shrink(6.);

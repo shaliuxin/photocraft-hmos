@@ -1,8 +1,8 @@
 //! The surface uses a standard output profile; HarmonyOS owns panel calibration.
 //! Canvas pixels arrive in that profile. Other egui pixels arrive in sRGB.
 use egui::{Color32, Context, TextureId};
-use photocraft_cms::{Builtin, Intent, Transform};
-use photocraft_engine::{color_cmds::ColorState, display_color::Display};
+use craft_cms::{Builtin, Intent, Transform};
+use photocraft_engine::{cmd::color_cmds::ColorState, display_color::Display};
 use std::{collections::HashMap, sync::Arc};
 
 pub struct DisplayColor {
@@ -65,8 +65,11 @@ impl DisplayColor {
         } else {
             let src = [r, g, b];
             let mut dst = [0; 3];
-            transform.convert_u8(&src, 3, &mut dst, 3, false);
-            if a == 0 {
+            // 0.24.1's craft-cms reports a failed conversion instead of ignoring it; keep the
+            // original color rather than showing black or garbage pixels.
+            if transform.convert_u8(&src, 3, &mut dst, 3, false).is_err() {
+                color
+            } else if a == 0 {
                 Color32::from_rgba_premultiplied(dst[0], dst[1], dst[2], 0)
             } else {
                 Color32::from_rgba_unmultiplied(dst[0], dst[1], dst[2], a)

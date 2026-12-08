@@ -78,3 +78,7 @@ diff -rq --exclude=.git --exclude=target upstream/photocraft /path/to/repo/upstr
 ```
 
 `diff` 应无输出。若仓库工作树是 Windows 检出的 CRLF，差异只允许出现在换行符上；把补丁与基线统一成 LF 后应完全为空。
+
+## v0.24.3 vendor 树状态说明（2026-12-08）
+
+`upstream/photocraft/` 树经三方合并（base＝纯净旧版、theirs＝宿主树、ours＝纯净新版）已升级到 **v0.24.3**。上表五个补丁的 **a 侧基线仍是 v0.23.1**，因此「纯净 v0.23.1 + 补丁系列」不再等于当前 vendor 树；把补丁系列重生成到 0.24.3 基线（a 侧 blob 替换、分区规则重划）列为后续治理任务。治理完成前同步宿主树一律走三方合并，不要靠补丁重放取树。
