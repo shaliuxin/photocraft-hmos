@@ -79,6 +79,8 @@ diff -rq --exclude=.git --exclude=target upstream/photocraft /path/to/repo/upstr
 
 `diff` 应无输出。若仓库工作树是 Windows 检出的 CRLF，差异只允许出现在换行符上；把补丁与基线统一成 LF 后应完全为空。
 
-## v0.24.4 vendor 树状态说明（2026-12-09）
+## v0.24.5 vendor 树状态说明（2026-12-10）
 
-`upstream/photocraft/` 树经三方合并（base＝纯净旧版、theirs＝宿主树、ours＝纯净新版）已升级到 **v0.24.4**（上游 tag `v0.24.4`，sha `62a9c809`，2026-12-09 发布；改动集中在选区工具引擎侧）。上表五个补丁的 **a 侧基线仍是 v0.23.1**，因此「纯净 v0.23.1 + 补丁系列」不再等于当前 vendor 树；把补丁系列重生成到 0.24.4 基线（a 侧 blob 替换、分区规则重划）列为后续治理任务。治理完成前同步宿主树一律走三方合并，不要靠补丁重放取树。
+`upstream/photocraft/` 树经三方合并（base＝纯净旧版、theirs＝宿主树、ours＝纯净新版）已升级到 **v0.24.5**（上游 tag `v0.24.5`，sha `3100335c`，2026-12-10 发布；改动 371 改 / 102 增 / 删 1，`crates/tablet` 整目录移除、tablet 输入并入 craft-libs）。上表五个补丁的 **a 侧基线仍是 v0.23.1**，因此「纯净 v0.23.1 + 补丁系列」不再等于当前 vendor 树；把补丁系列重生成到 0.24.5 基线（a 侧 blob 替换、分区规则重划）列为后续治理任务。治理完成前同步宿主树一律走三方合并，不要靠补丁重放取树。
+
+本轮（0.24.4→0.24.5）三方合并的人工取舍仅 2 处：`crates/ui-egui/Cargo.toml` 保留宿主 self-update 门控注释并采纳上游新增 `platform-trash` feature；`crates/ui-egui/src/lib.rs` 保留宿主 `SaveWindowFn` 条件导出（`#[cfg(feature = "eframe-host")]`）并采纳上游新增 `TrashFn`。另：上游把 `framework_before_input` 降级为 `#[cfg(test)]` 包装（正式入口改为 `framework_before_input_with_repeat(ctx, shortcuts_repeat)`），宿主 C 类新增文件 `app/host.rs` 的 `host_input` 已同步改为桌面 `raw_input_hook` 同款调用（先算 `brush_shortcut_repeats` 再传参）。

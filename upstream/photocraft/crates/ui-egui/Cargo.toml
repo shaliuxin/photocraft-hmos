@@ -77,7 +77,8 @@ web-time = { workspace = true }
 # open window (`craft::automation::agents`: the link, the launcher's switch, the Agents page) too.
 # Self-update is not listed here: it rides the `self-update` feature above (`craft/update`), off
 # for store-managed packages and the HarmonyOS shell.
-craft = { workspace = true, features = ["dialogs", "automation-agents"] }
+# RAW Develop's Done moves raws marked for deletion to the system's trash (`platform-trash`).
+craft = { workspace = true, features = ["dialogs", "automation-agents", "platform-trash"] }
 rayon = { workspace = true }
 # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
 sys-locale = "=0.3.2"

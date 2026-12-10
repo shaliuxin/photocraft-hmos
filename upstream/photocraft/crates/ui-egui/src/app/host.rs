@@ -20,7 +20,8 @@ impl PhotocraftApp {
     /// clipboard keys, the stale-input withdrawal and the pen contacts.
     pub fn host_input(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
-        self.framework_before_input(ctx);
+        let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
+        self.framework_before_input_with_repeat(ctx, brush_repeats);
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
