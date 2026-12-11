@@ -636,6 +636,27 @@ struct Index {
         // 输入法绑定会被断开导致键盘收起；指针事件不经 ArkUI 焦点，不受影响。
         .id('photocraft-editor').focusable(true).defaultFocus(true)
         .onBlur(() => { this.cursor.reset(); let input = new NativeInput(); input.kind = 'blur'; native.input(JSON.stringify(input)); })
+        // 硬件键转发兜底：应用窗口与输入法候选条窗口之间切换焦点后，ArkUI 焦点可能
+        // 竞态回到本 XComponent（defaultFocus）；此时 IME 绑定日志仍显示 attached，
+        // 但键事件不再经过锚点，硬件退格等按键会被吞掉。本回调仅在本组件持焦时
+        // 触发（锚点持焦时天然不触发），保证两种持焦状态下硬件键都送达编辑器。
+        .onKeyEvent((event: KeyEvent): boolean => {
+          if (!this.alive) { return false; }
+          let down: boolean = event.type === KeyType.Down;
+          // 修饰键自己跟踪：KeyEvent.getModifierKeyState 在部分 SDK 版本上不可用。
+          if (event.keyCode === 2072 || event.keyCode === 2073) { this.keyCtrl = down; }
+          else if (event.keyCode === 2047 || event.keyCode === 2048) { this.keyShift = down; }
+          else if (event.keyCode === 2049 || event.keyCode === 2050) { this.keyAlt = down; }
+          let input = new NativeInput();
+          input.kind = 'key';
+          input.code = event.keyCode;
+          input.action = down ? 0 : 1;
+          input.ctrl = this.keyCtrl;
+          input.shift = this.keyShift;
+          input.alt = this.keyAlt;
+          native.input(JSON.stringify(input));
+          return true;
+        })
       }
       // 隐藏的 IME 锚点：鸿蒙输入法框架只认「获得焦点的编辑组件」为可输入位置，
       // 官方自定义编辑框方案用普通 Text + requestFocus 充当编辑代理。
