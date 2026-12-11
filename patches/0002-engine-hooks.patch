@@ -1,8 +1,8 @@
-diff --git a/upstream/photocraft/crates/engine/src/installed_profiles.rs b/upstream/photocraft/crates/engine/src/installed_profiles.rs
-index 33fb3d351f6dc2ccdfec19a26b650dce3b490509..3056c3eb4aff88e53d5eb2b6ac4391e48cb24648 100644
---- a/upstream/photocraft/crates/engine/src/installed_profiles.rs
-+++ b/upstream/photocraft/crates/engine/src/installed_profiles.rs
-@@ -40,9 +40,29 @@ const MAX_FILES: usize = 1000;
+diff --git a/upstream/photocraft/crates/engine-core/src/installed_profiles.rs b/upstream/photocraft/crates/engine-core/src/installed_profiles.rs
+index 3650852d41d9eb77ae93edd6ef13f2dcf8c65a77..62439a458f7606a3de7b1eb3bb26adbc3383acbf 100644
+--- a/upstream/photocraft/crates/engine-core/src/installed_profiles.rs
++++ b/upstream/photocraft/crates/engine-core/src/installed_profiles.rs
+@@ -43,9 +43,29 @@ const MAX_FILES: usize = 1000;
  /// Larger files are not profiles anyone prints with.
  const MAX_BYTES: u64 = 32 << 20;
  
@@ -14,7 +14,7 @@ index 33fb3d351f6dc2ccdfec19a26b650dce3b490509..3056c3eb4aff88e53d5eb2b6ac4391e4
 +/// HarmonyOS lists only this folder (the app can't read the system's).
 +pub fn set_app_profile_dir(dir: Option<PathBuf>) {
 +    *APP_DIR.lock().unwrap_or_else(|e| e.into_inner()) = dir;
-+    refresh();
++    invalidate_cache();
 +}
 +
 +/// The app's own profile folder, if the host set one.
@@ -33,39 +33,15 @@ index 33fb3d351f6dc2ccdfec19a26b650dce3b490509..3056c3eb4aff88e53d5eb2b6ac4391e4
      let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
      if cfg!(windows) {
          let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-@@ -61,6 +81,7 @@ pub fn profile_dirs() -> Vec<PathBuf> {
-             v.push(h.join(".color/icc"));
-         }
+@@ -68,6 +88,7 @@ pub fn profile_dirs() -> Vec<PathBuf> {
+         // The system catalog can consume the entire scan budget. Keep imported profiles discoverable.
+         v.insert(0, dir);
      }
 +    v.extend(app_profile_dir());
      v
  }
  
-@@ -115,14 +136,20 @@ fn read_one(path: &Path) -> Option<InstalledProfile> {
- /// within this long.
- const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
- 
-+type Cache = Mutex<Option<(std::time::Instant, Vec<InstalledProfile>)>>;
-+static CACHE: Cache = Mutex::new(None);
-+
-+/// Forget the cached scan: the next [`installed`] rescans (a profile was just imported).
-+pub fn refresh() {
-+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-+}
-+
- /// The installed profiles (cached; see [`FRESH`]). Empty on the web.
- pub fn installed() -> Vec<InstalledProfile> {
-     if cfg!(target_arch = "wasm32") {
-         return Vec::new();
-     }
--    type Cache = Mutex<Option<(std::time::Instant, Vec<InstalledProfile>)>>;
--    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
--    let cache = CACHE.get_or_init(Default::default);
-+    let cache = &CACHE;
-     if let Some((at, list)) = cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-         && at.elapsed() < FRESH
-     {
-@@ -218,6 +245,22 @@ mod tests {
+@@ -440,6 +461,22 @@ mod tests {
          let _ = std::fs::remove_dir_all(&d);
      }
  
@@ -88,79 +64,11 @@ index 33fb3d351f6dc2ccdfec19a26b650dce3b490509..3056c3eb4aff88e53d5eb2b6ac4391e4
      #[test]
      fn scan_of_nothing_is_empty() {
          assert!(scan(&[]).is_empty());
-diff --git a/upstream/photocraft/crates/engine/src/prefs.rs b/upstream/photocraft/crates/engine/src/prefs.rs
-index 6ad6fddd51c18c1c594265b16f74473ef60d3dda..b21894e66a1e2d2ddbfa3e7ec474655b44659c69 100644
---- a/upstream/photocraft/crates/engine/src/prefs.rs
-+++ b/upstream/photocraft/crates/engine/src/prefs.rs
-@@ -56,10 +56,10 @@ choice!(TypeUnit { Points = "points", Pixels = "pixels", Millimeters = "mm" } de
- choice!(PointSize { PostScript = "postScript", Traditional = "traditional" } default PostScript);
- choice!(Interpolation { BicubicAutomatic = "bicubicAutomatic", Nearest = "nearestNeighbor", Bilinear = "bilinear", Bicubic = "bicubic", BicubicSmoother = "bicubicSmoother", BicubicSharper = "bicubicSharper", PreserveDetails = "preserveDetails" } default BicubicAutomatic);
- choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
--choice!(Theme { Pro = "pro", ProMedium = "proMedium", ProLightGray = "proLightGray", ProLight = "proLight", Studio = "studio", StudioLight = "studioLight", Classic = "classic", SolarizedDark = "solarizedDark", Adwaita = "adwaita", AdwaitaDark = "adwaitaDark", BreezeLight = "breezeLight", BreezeDark = "breezeDark", SoftDark = "softDark", SoftLight = "softLight" } default ProMedium);
-+choice!(Theme { Pro = "pro", ProMedium = "proMedium", ProLightGray = "proLightGray", ProLight = "proLight", Studio = "studio", StudioLight = "studioLight", Classic = "classic", SolarizedDark = "solarizedDark", Adwaita = "adwaita", AdwaitaDark = "adwaitaDark", BreezeLight = "breezeLight", BreezeDark = "breezeDark", SoftDark = "softDark", SoftLight = "softLight", ArkuiLight = "arkuiLight", ArkuiDark = "arkuiDark", ArkuiProLight = "arkuiProLight", ArkuiProDark = "arkuiProDark" } default ProMedium);
- choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
--choice!(DarkTheme { Pro = "pro", ProMedium = "proMedium", Studio = "studio", SolarizedDark = "solarizedDark", AdwaitaDark = "adwaitaDark", BreezeDark = "breezeDark", SoftDark = "softDark" } default ProMedium);
--choice!(LightTheme { ProLight = "proLight", ProLightGray = "proLightGray", StudioLight = "studioLight", Classic = "classic", Adwaita = "adwaita", BreezeLight = "breezeLight", SoftLight = "softLight" } default ProLight);
-+choice!(DarkTheme { Pro = "pro", ProMedium = "proMedium", Studio = "studio", SolarizedDark = "solarizedDark", AdwaitaDark = "adwaitaDark", BreezeDark = "breezeDark", SoftDark = "softDark", ArkuiDark = "arkuiDark", ArkuiProDark = "arkuiProDark" } default ProMedium);
-+choice!(LightTheme { ProLight = "proLight", ProLightGray = "proLightGray", StudioLight = "studioLight", Classic = "classic", Adwaita = "adwaita", BreezeLight = "breezeLight", SoftLight = "softLight", ArkuiLight = "arkuiLight", ArkuiProLight = "arkuiProLight" } default ProLight);
- choice!(CanvasColor { Default = "default", Black = "black", DarkGray = "darkGray", MediumGray = "mediumGray", LightGray = "lightGray", Custom = "custom" } default Default);
- choice!(CanvasBorder { DropShadow = "dropShadow", Line = "line", None = "none" } default DropShadow);
- choice!(UiScale { Auto = "auto", P75 = "75", P80 = "80", P85 = "85", P90 = "90", P95 = "95", P100 = "100", P105 = "105", P110 = "110", P115 = "115", P120 = "120", P125 = "125", P150 = "150", P175 = "175", P200 = "200", P250 = "250", P300 = "300" } default Auto);
-@@ -1618,6 +1618,13 @@ impl Session {
-         if !v.is_object() {
-             return Err("preferences: expected a JSON object".into());
-         }
-+        // Older settings did not record whether finger blocking was explicitly chosen.
-+        // Preserve a saved policy rather than overriding a possible user opt-out.
-+        if let Some(tools) = v.get_mut("tools").and_then(Value::as_object_mut)
-+            && tools.get("blockFingerInput").is_some_and(Value::is_boolean)
-+        {
-+            tools.entry("blockFingerInputConfigured").or_insert(json!(true));
-+        }
-         // Files before version 2 hold Use Shift Key for Tool Switch off because that was the
-         // default when they were written: every key is saved, chosen or not. Like Photoshop it is
-         // on by default now (#3528), so those files take the new default (#5647: a tool letter
-@@ -1635,10 +1642,10 @@ impl Session {
-             && let Some(theme) = interface.get("theme").and_then(Value::as_str).and_then(Theme::parse)
-         {
-             let (mode, slot) = match theme {
--                Theme::Pro | Theme::ProMedium | Theme::Studio | Theme::SolarizedDark | Theme::AdwaitaDark | Theme::BreezeDark | Theme::SoftDark => {
-+                Theme::Pro | Theme::ProMedium | Theme::Studio | Theme::SolarizedDark | Theme::AdwaitaDark | Theme::BreezeDark | Theme::SoftDark | Theme::ArkuiDark | Theme::ArkuiProDark => {
-                     ("dark", "darkTheme")
-                 }
--                Theme::StudioLight | Theme::ProLightGray | Theme::ProLight | Theme::Classic | Theme::Adwaita | Theme::BreezeLight | Theme::SoftLight => {
-+                Theme::StudioLight | Theme::ProLightGray | Theme::ProLight | Theme::Classic | Theme::Adwaita | Theme::BreezeLight | Theme::SoftLight | Theme::ArkuiLight | Theme::ArkuiProLight => {
-                     ("light", "lightTheme")
-                 }
-             };
-@@ -1804,6 +1811,22 @@ impl Session {
-                     next.interface.light_theme = LightTheme::SoftLight;
-                     next.interface.appearance_mode = AppearanceMode::Light;
-                 }
-+                Theme::ArkuiLight => {
-+                    next.interface.light_theme = LightTheme::ArkuiLight;
-+                    next.interface.appearance_mode = AppearanceMode::Light;
-+                }
-+                Theme::ArkuiDark => {
-+                    next.interface.dark_theme = DarkTheme::ArkuiDark;
-+                    next.interface.appearance_mode = AppearanceMode::Dark;
-+                }
-+                Theme::ArkuiProLight => {
-+                    next.interface.light_theme = LightTheme::ArkuiProLight;
-+                    next.interface.appearance_mode = AppearanceMode::Light;
-+                }
-+                Theme::ArkuiProDark => {
-+                    next.interface.dark_theme = DarkTheme::ArkuiProDark;
-+                    next.interface.appearance_mode = AppearanceMode::Dark;
-+                }
-             }
-         }
-         self.prefs.edit(|p| *p = next);
-diff --git a/upstream/photocraft/crates/engine/src/prefs/validate.rs b/upstream/photocraft/crates/engine/src/prefs/validate.rs
-index 57b89ff73f7711e9e21661fcecb97c7349a4fee7..ed7c51b5d1c260e0c6114dac4d8b72843ad129b6 100644
---- a/upstream/photocraft/crates/engine/src/prefs/validate.rs
-+++ b/upstream/photocraft/crates/engine/src/prefs/validate.rs
-@@ -46,13 +46,27 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
+diff --git a/upstream/photocraft/crates/engine-core/src/prefs/validate.rs b/upstream/photocraft/crates/engine-core/src/prefs/validate.rs
+index eea316957ac78e4eae1a0df1c694b5f471812dd2..9b94cb5a9b1c4910bf3037c0055d06f679804652 100644
+--- a/upstream/photocraft/crates/engine-core/src/prefs/validate.rs
++++ b/upstream/photocraft/crates/engine-core/src/prefs/validate.rs
+@@ -44,13 +44,27 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
      "enhancedControls.scrubbySliderAcceleration",
  ];
  
@@ -190,14 +98,14 @@ index 57b89ff73f7711e9e21661fcecb97c7349a4fee7..ed7c51b5d1c260e0c6114dac4d8b7284
 +/// Windows, macOS, wasm, or OHOS/HarmonyOS. They still load, save and round-trip everywhere.
  pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
  
- /// Whether a graphics adapter called `name` is the one `performance.gpuAdapter` (`wanted`) asks
+ pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 diff --git a/upstream/photocraft/crates/format/src/atomic.rs b/upstream/photocraft/crates/format/src/atomic.rs
-index 801dcf8472339da104279d48232a8dcb755a7af9..92a8c29a9955e0fda990cd1a5ab8f855c1c4f5b5 100644
+index 8ce3d49013d9e41dc125269630a2adaf97dbb458..991397e8b3dfbb47f1668cd6f2dae0cd3971aa5f 100644
 --- a/upstream/photocraft/crates/format/src/atomic.rs
 +++ b/upstream/photocraft/crates/format/src/atomic.rs
-@@ -25,6 +25,10 @@
- //!   server that hides dot files marks one hidden when it is created, the mark survives the
- //!   rename, and the saved document then doesn't show in Finder (#11624). See [`temp_name`].
+@@ -33,6 +33,10 @@
+ //!   portal where the file went; a staging file is removed and the save fails with an error that
+ //!   says why.
  //!
 +//! On HarmonyOS, a registered host writer publishes public document paths through CoreFileKit
 +//! after staging complete bytes in the private sandbox. Public folders do not support POSIX
@@ -206,7 +114,7 @@ index 801dcf8472339da104279d48232a8dcb755a7af9..92a8c29a9955e0fda990cd1a5ab8f855
  //! On the web there is no file system: writes go through the platform services (downloads), so
  //! this module is never reached there; on `wasm32` every call returns the `std` "unsupported"
  //! error.
-@@ -42,6 +46,20 @@ use std::io::{self, Seek, Write};
+@@ -50,6 +54,20 @@ use std::io::{self, Seek, Write};
  use std::path::{Path, PathBuf};
  use std::sync::atomic::{AtomicU64, Ordering};
  
@@ -227,7 +135,7 @@ index 801dcf8472339da104279d48232a8dcb755a7af9..92a8c29a9955e0fda990cd1a5ab8f855
  /// The file-system steps [`atomic_write_with`] performs. [`RealFs`] is the real thing; tests
  /// wrap it to inject failures.
  pub trait AtomicFs {
-@@ -220,12 +238,18 @@ impl RenameRetry {
+@@ -298,12 +316,18 @@ impl RenameRetry {
  /// Errors keep their [`io::ErrorKind`]. Before replacement they say the original is unchanged;
  /// a Windows publication-flush error says the new file may not survive a power loss.
  pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -248,10 +156,10 @@ index 801dcf8472339da104279d48232a8dcb755a7af9..92a8c29a9955e0fda990cd1a5ab8f855
  }
  
 diff --git a/upstream/photocraft/crates/text/src/cjk.rs b/upstream/photocraft/crates/text/src/cjk.rs
-index b8b1a8041ce6c71b48093aaaf9fd6aa707128117..3a22d1489610b5fa42aade003037f678e8dd3236 100644
+index b7e509a6adda5b18cdea7c3f386bdbcd31fcad0a..55d58f858981987138085a181670a44f14cb9e72 100644
 --- a/upstream/photocraft/crates/text/src/cjk.rs
 +++ b/upstream/photocraft/crates/text/src/cjk.rs
-@@ -106,11 +106,25 @@ pub fn ui_locale() -> Option<&'static str> {
+@@ -113,11 +113,25 @@ pub fn ui_locale() -> Option<&'static str> {
      LOCALE.get_or_init(detect_locale).as_deref()
  }
  
@@ -278,7 +186,7 @@ index b8b1a8041ce6c71b48093aaaf9fd6aa707128117..3a22d1489610b5fa42aade003037f678
  fn detect_locale() -> Option<String> {
      let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != "C" && v != "POSIX" && !v.starts_with("C."));
      if let Some(v) = env("PHOTOCRAFT_LOCALE") {
-@@ -239,10 +253,20 @@ pub fn bplist_first_language(b: &[u8]) -> Option<String> {
+@@ -191,10 +205,20 @@ pub fn bplist_first_language(b: &[u8]) -> Option<String> {
  pub fn families(script: CjkScript) -> &'static [&'static str] {
      match script {
          CjkScript::Japanese => &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", "IPAexGothic"],
@@ -302,7 +210,7 @@ index b8b1a8041ce6c71b48093aaaf9fd6aa707128117..3a22d1489610b5fa42aade003037f678
          CjkScript::Korean => &["Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "UnDotum"],
      }
  }
-@@ -741,9 +765,11 @@ mod tests {
+@@ -698,9 +722,11 @@ mod tests {
          assert!(pos(&ja, "Hiragino Sans") < pos(&ja, "PingFang SC"));
          assert!(pos(&ja, "Noto Sans CJK JP") < pos(&ja, "Noto Sans CJK SC"));
          let sc = crate::fonts::fallback_candidates(&script_order(Some("zh_CN")));
@@ -314,7 +222,7 @@ index b8b1a8041ce6c71b48093aaaf9fd6aa707128117..3a22d1489610b5fa42aade003037f678
          assert!(pos(&tc, "PingFang TC") < pos(&tc, "PingFang SC"));
          let ko = crate::fonts::fallback_candidates(&script_order(Some("ko")));
          assert!(pos(&ko, "Apple SD Gothic Neo") < pos(&ko, "PingFang SC"));
-@@ -755,6 +781,26 @@ mod tests {
+@@ -712,6 +738,26 @@ mod tests {
          }
      }
  
@@ -342,11 +250,11 @@ index b8b1a8041ce6c71b48093aaaf9fd6aa707128117..3a22d1489610b5fa42aade003037f678
      fn classify_chars() {
          let order = script_order(Some("en"));
 diff --git a/upstream/photocraft/crates/ui-egui/src/i18n.rs b/upstream/photocraft/crates/ui-egui/src/i18n.rs
-index af096563dad797b51fd57f179a9a3e7d58a03880..4ba045d7e4e36da2434bebb5a5019eb818643723 100644
+index e034d00e8e4513d6f0bdc2c6d6dffb8bc8f4dc11..2541c8e02fe2eaf6fa68108c59b1e352d86705fa 100644
 --- a/upstream/photocraft/crates/ui-egui/src/i18n.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/i18n.rs
-@@ -40,6 +40,11 @@ mod system;
- pub(crate) use system::with_decimal_separator;
+@@ -37,6 +37,11 @@ mod system;
+ 
  pub use system::{decimal_separator, system_lang};
  
 +/// Supply the system locale for an embedded native host before its first frame.
@@ -358,246 +266,63 @@ index af096563dad797b51fd57f179a9a3e7d58a03880..4ba045d7e4e36da2434bebb5a5019eb8
  use std::collections::HashMap;
  use std::sync::{LazyLock, OnceLock};
 diff --git a/upstream/photocraft/crates/ui-egui/src/i18n/system.rs b/upstream/photocraft/crates/ui-egui/src/i18n/system.rs
-index fc8b9ba247bd7e64fbf9702a8340d6e7ec4ee077..9698f8da2a0a3e5ef5be4f5bb3c3bee121bf318f 100644
+index 1c92d978b93b790263bd0b8b77729b82768248d5..5335cb5b2717657da3c7b323073172a23793accc 100644
 --- a/upstream/photocraft/crates/ui-egui/src/i18n/system.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/i18n/system.rs
-@@ -1,10 +1,18 @@
--//! Native UI-language preferences, queried once without subprocesses or registry parsing.
-+//! UI-language preferences, queried once without subprocesses or registry parsing.
-+//!
-+//! Native builds read `PHOTOCRAFT_LOCALE`, then the OS UI-language list. The web build reads
-+//! `?lang=<tag>` the same way, then `navigator.languages` (and `navigator.language`).
+@@ -4,6 +4,17 @@ use super::Lang;
+ #[cfg(test)]
+ use super::lang_from_tag;
  
- use super::{Lang, lang_from_tag};
- 
--#[cfg(not(target_arch = "wasm32"))]
-+static HOST_TAGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
++/// The locale a native host supplied before its first frame: the HarmonyOS ArkUI shell passes
++/// the device's UI language through [`set_host_locale`], and the framework's own system read
++/// does not see that choice. A set tag takes precedence; a tag matching no offered language
++/// resolves to English, as the shipped shell's did.
++static HOST_TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 +
-+/// Supply the platform locale before creating the editor on a custom native host.
++/// Supply the system locale for an embedded native host before its first frame.
 +pub fn set_host_locale(tag: &str) {
-+    let _ = HOST_TAGS.set(bounded_tags([tag.to_owned()]));
++    let _ = HOST_TAG.set(tag.trim().to_owned());
 +}
 +
- const MAX_SYSTEM_TAGS: usize = 64;
--#[cfg(not(target_arch = "wasm32"))]
- const MAX_SYSTEM_TAG_BYTES: usize = 128;
- 
- /// Resolve Auto against the current registry. Cache the OS's tags, rather than a language,
-@@ -26,7 +34,6 @@ fn resolve(tags: &[String]) -> Lang {
-     tags.iter().find_map(|tag| lang_from_tag(tag)).unwrap_or(Lang::EN)
- }
- 
--#[cfg(not(target_arch = "wasm32"))]
- fn bounded_tags(tags: impl IntoIterator<Item = String>) -> Vec<String> {
-     tags.into_iter()
-         .take(MAX_SYSTEM_TAGS)
-@@ -41,6 +48,9 @@ fn bounded_tags(tags: impl IntoIterator<Item = String>) -> Vec<String> {
- 
- #[cfg(not(target_arch = "wasm32"))]
- fn detect_system_tags() -> Vec<String> {
-+    if let Some(tags) = HOST_TAGS.get() {
-+        return tags.clone();
-+    }
-     if let Ok(tag) = std::env::var("PHOTOCRAFT_LOCALE")
-         && !tag.trim().is_empty()
-     {
-@@ -52,9 +62,107 @@ fn detect_system_tags() -> Vec<String> {
-     std::panic::catch_unwind(|| bounded_tags(sys_locale::get_locales())).unwrap_or_default()
- }
- 
-+/// `lang` from a page search string (`?webgl&cpu&lang=zh-Hans`). An absent or empty value is not an
-+/// override, so the caller can follow the browser list. The first non-empty `lang` wins.
-+#[cfg(any(test, target_arch = "wasm32"))]
-+fn query_lang(search: &str) -> Option<String> {
-+    let search = match search.split_once('#') {
-+        Some((before, _)) => before,
-+        None => search,
-+    };
-+    let search = search.strip_prefix('?').unwrap_or(search);
-+    if search.is_empty() {
-+        return None;
-+    }
-+    for pair in search.split('&') {
-+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-+        if !key.eq_ignore_ascii_case("lang") {
-+            continue;
-+        }
-+        let trimmed = percent_decode(value).trim().to_owned();
-+        if !trimmed.is_empty() {
-+            return Some(trimmed);
-+        }
-+    }
-+    None
-+}
-+
-+#[cfg(any(test, target_arch = "wasm32"))]
-+fn from_hex(byte: u8) -> Option<u8> {
-+    match byte {
-+        b'0'..=b'9' => Some(byte - b'0'),
-+        b'a'..=b'f' => Some(byte - b'a' + 10),
-+        b'A'..=b'F' => Some(byte - b'A' + 10),
-+        _ => None,
-+    }
-+}
-+
-+/// Decode `%HH` sequences. `+` stays literal: language tags are not form-urlencoded, and
-+/// `encodeURIComponent` uses `%20` for spaces.
-+#[cfg(any(test, target_arch = "wasm32"))]
-+fn percent_decode(input: &str) -> String {
-+    let bytes = input.as_bytes();
-+    let mut out = Vec::with_capacity(bytes.len());
-+    let mut i = 0;
-+    while i < bytes.len() {
-+        let percent = bytes.get(i) == Some(&b'%');
-+        let hi = i.checked_add(1).and_then(|n| bytes.get(n)).copied().and_then(from_hex);
-+        let lo = i.checked_add(2).and_then(|n| bytes.get(n)).copied().and_then(from_hex);
-+        if percent && let (Some(hi), Some(lo)) = (hi, lo) {
-+            out.push((hi << 4) | lo);
-+            i = i.saturating_add(3);
-+            continue;
-+        }
-+        if let Some(byte) = bytes.get(i) {
-+            out.push(*byte);
-+        }
-+        i = i.saturating_add(1);
-+    }
-+    String::from_utf8(out).unwrap_or_default()
-+}
-+
-+/// Auto's tag list for a web launch. A non-empty `?lang=` is a single-tag override, like
-+/// `PHOTOCRAFT_LOCALE`; otherwise `navigator` is the browser's preferred order.
-+#[cfg(any(test, target_arch = "wasm32"))]
-+fn locale_tags_from_browser(search: &str, navigator: impl IntoIterator<Item = String>) -> Vec<String> {
-+    if let Some(tag) = query_lang(search) {
-+        return bounded_tags([tag]);
-+    }
-+    bounded_tags(navigator)
-+}
-+
-+#[cfg(all(not(test), target_arch = "wasm32"))]
-+fn page_search() -> String {
-+    web_sys::window().and_then(|window| window.location().search().ok()).unwrap_or_default()
-+}
-+
-+#[cfg(all(not(test), target_arch = "wasm32"))]
-+fn navigator_language_tags() -> Vec<String> {
-+    let Some(window) = web_sys::window() else { return Vec::new() };
-+    let navigator = window.navigator();
-+    let listed = navigator.languages();
-+    let mut tags = Vec::new();
-+    let count = usize::try_from(listed.length()).unwrap_or(0).min(MAX_SYSTEM_TAGS);
-+    for index in 0..count {
-+        let Some(index) = u32::try_from(index).ok() else { break };
-+        if let Some(tag) = listed.get(index).as_string() {
-+            tags.push(tag);
-+        }
-+    }
-+    if tags.is_empty()
-+        && let Some(tag) = navigator.language()
-+    {
-+        tags.push(tag);
-+    }
-+    tags
-+}
-+
- #[cfg(all(not(test), target_arch = "wasm32"))]
- fn detect_system_tags() -> Vec<String> {
--    Vec::new()
-+    // wasm32 aborts on panic, so this path only uses Option/Result host getters.
-+    let tags = locale_tags_from_browser(&page_search(), navigator_language_tags());
-+    log::info!("web UI language tags: {tags:?}");
-+    tags
- }
- 
- /// The decimal separator of the system's number format (Windows: Region › Decimal symbol), when it
-@@ -228,4 +336,49 @@ mod tests {
-         assert!(detected.len() <= MAX_SYSTEM_TAGS);
-         assert!(detected.iter().all(|tag| !tag.is_empty() && tag.len() <= MAX_SYSTEM_TAG_BYTES));
+ /// Resolve Auto against the current registry: the framework reads the system's language
+ /// preferences once and matches them against the offered languages (English when none fits).
+ pub fn system_lang() -> Lang {
+@@ -13,6 +24,9 @@ pub fn system_lang() -> Lang {
      }
-+
-+    #[test]
-+    fn web_lang_query_overrides_navigator_and_resolves_chinese() {
-+        // The HarmonyOS wrapper appends the system locale to the existing web flags.
-+        for search in ["?webgl&cpu&lang=zh-Hans-CN", "?webgl&cpu&lang=zh-Hans", "?lang=zh-CN", "?lang=zh_CN.UTF-8", "?LANG=zh-hans"] {
-+            let tags = locale_tags_from_browser(search, ["en-US".into(), "en".into()]);
-+            assert_eq!(resolve(&tags).code(), "zh-hans", "{search}");
+     #[cfg(not(test))]
+     {
++        if let Some(tag) = HOST_TAG.get() {
++            return super::lang_from_tag(tag).unwrap_or(Lang::EN);
 +        }
-+        let traditional = locale_tags_from_browser("?lang=zh-Hant-TW", ["zh-CN".into()]);
-+        assert_eq!(resolve(&traditional).code(), "zh-hant");
-+    }
-+
-+    #[test]
-+    fn web_without_lang_follows_navigator_order() {
-+        let tags = locale_tags_from_browser("?webgl&cpu", ["sv-SE".into(), "zh-Hant-HK".into(), "en-US".into()]);
-+        assert_eq!(tags, ["sv-SE", "zh-Hant-HK", "en-US"]);
-+        // Swedish has a catalogue, so the browser's first language wins over the Chinese second.
-+        assert_eq!(resolve(&tags).code(), "sv");
-+        // A language without one falls through to the next tag that has a catalogue.
-+        let unsupported = locale_tags_from_browser("?webgl&cpu", ["sw-KE".into(), "zh-Hant-HK".into()]);
-+        assert_eq!(resolve(&unsupported).code(), "zh-hant");
-+        assert_eq!(locale_tags_from_browser("", ["ja-JP".into()]), ["ja-JP"]);
-+        assert_eq!(locale_tags_from_browser("?lang=", ["fr-FR".into()]), ["fr-FR"]);
-+        assert_eq!(locale_tags_from_browser("?lang=%20", ["ko-KR".into()]), ["ko-KR"]);
-+    }
-+
-+    #[test]
-+    fn unsupported_lang_override_does_not_fall_through() {
-+        // `sw-KE` (Swahili) has no catalogue; the override still replaces the browser list, so
-+        // Auto resolves to English instead of picking the navigator's Japanese.
-+        let tags = locale_tags_from_browser("?lang=sw-KE", ["ja-JP".into()]);
-+        assert_eq!(tags, ["sw-KE"]);
-+        assert_eq!(resolve(&tags), Lang::EN);
-+        assert!(locale_tags_from_browser("?lang=zh-Hans\0", ["ja-JP".into()]).is_empty());
-+        assert!(locale_tags_from_browser(&format!("?lang={}", "x".repeat(200)), ["ja-JP".into()]).is_empty());
-+    }
-+
-+    #[test]
-+    fn lang_query_decodes_and_ignores_a_fragment() {
-+        assert_eq!(query_lang("?webgl&lang=zh%2DHans&cpu"), Some("zh-Hans".into()));
-+        assert_eq!(query_lang("?lang=%20ja-JP%20#ignored"), Some("ja-JP".into()));
-+        assert_eq!(query_lang("?cpu&lang=&lang=pt-BR"), Some("pt-BR".into()));
-+        assert_eq!(query_lang("?lang"), None);
-+        assert_eq!(query_lang("?webgl&cpu"), None);
-+    }
- }
-diff --git a/upstream/photocraft/crates/ui-egui/tests/it/crop_overlay_icons.rs b/upstream/photocraft/crates/ui-egui/tests/it/crop_overlay_icons.rs
-index 2cbc8195e6ae621f4ebe359e5a6d670559199497..0f2e90adad3ef9579326782c27929faf0b2d4204 100644
---- a/upstream/photocraft/crates/ui-egui/tests/it/crop_overlay_icons.rs
-+++ b/upstream/photocraft/crates/ui-egui/tests/it/crop_overlay_icons.rs
-@@ -160,7 +160,9 @@ fn the_canvas_crop_menu_lists_a_glyph_per_overlay() {
-     let opened = photocraft_ui_egui::canvas::canvas_tool_menu::open_crop(h.state_mut(), &ctx, Tool::Crop, [600.0, 400.0]);
-     assert!(opened, "the crop menu opens on a pending crop");
-     h.run();
--    let glyphs: Vec<_> = CropOverlay::ALL.iter().map(|kind| row_glyph(&h, kind.label())).collect();
-+    // The canvas menu draws these rows through `tl!` (i18n::t), so on a non-English host the
-+    // row's accessibility label is the translated string, not the English `kind.label()` (#10889).
-+    let glyphs: Vec<_> = CropOverlay::ALL.iter().map(|kind| row_glyph(&h, photocraft_ui_egui::i18n::t(kind.label()))).collect();
-     let unique: HashSet<_> = glyphs.iter().copied().collect();
-     assert_eq!(unique.len(), CropOverlay::ALL.len(), "one glyph per row: {glyphs:?}");
- }
+         let i18n = super::framework_i18n();
+         Lang::from_code(i18n.code(i18n.system_lang())).unwrap_or(Lang::EN)
+     }
+@@ -56,4 +70,4 @@ pub(super) fn with_system_tags<R>(tags: &[&str], run: impl FnOnce() -> R) -> R {
+     }
+     let _restore = Restore(TEST_SYSTEM_TAGS.replace(tags.iter().map(|tag| (*tag).to_owned()).collect()));
+     run()
+-}
++}
+\ No newline at end of file
 diff --git a/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs b/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs
-index 24d5f44dc13a6be09dc546c9a8d7172341667a19..d122cdfb944c245d8271ad6c4a010edfa1a53455 100644
+index f411e429c622eb8129cb5c1520545c27965525ca..9d33715ebf07439fd58f104cc720f71f488977be 100644
 --- a/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs
 +++ b/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs
-@@ -2,7 +2,7 @@
- #![cfg(not(target_arch = "wasm32"))]
- 
- use egui_kittest::{Harness, kittest::Queryable};
--use photocraft_ui_egui::{PhotocraftApp, i18n};
-+use photocraft_ui_egui::{PhotocraftApp, i18n, menu_keys};
- 
- #[test]
- fn native_first_launch_follows_os_ui_preferences() {
-@@ -23,5 +23,11 @@ fn native_first_launch_follows_os_ui_preferences() {
+@@ -23,5 +23,16 @@ fn native_first_launch_follows_os_ui_preferences() {
      h.run_steps(4);
      assert_eq!(h.state().session.prefs().interface.language, "auto");
      assert_eq!(i18n::current(), expected, "native language preferences: {tags:?}");
 -    assert!(h.query_by_label(i18n::tr(expected, "File")).is_some(), "the first-launch menu must use the OS UI language");
-+    // The File heading is shown through `menu_keys::localized`, which appends a Windows-style
-+    // mnemonic suffix to labels with no typeable letter (e.g. "文件(F)", #5863). So query the
-+    // exact label the bar draws for "File", not the bare translation (kittest's `query_by_label`
-+    // is an exact match, so "文件" alone would never find "文件(F)").
-+    let file_label = i18n::tr(expected, "File").to_string();
-+    let (shown, _) = menu_keys::localized(&[file_label], &["File"], &[Some('F')]);
-+    assert!(h.query_by_label(&shown[0]).is_some(), "the first-launch menu must use the OS UI language (File heading {shown:?})");
++    // The craft menu bar appends the English label's letter in parentheses after a title with
++    // no ASCII letter or digit ("文件(F)", as Windows menus do in those languages; see
++    // craft-libs' `menu::bar::keys`). Mirror that suffix here so the query matches the label
++    // the bar draws: kittest's `query_by_label` is an exact match, so "文件" alone would never
++    // find "文件(F)".
++    let bare = i18n::tr(expected, "File");
++    let shown = if bare.chars().any(|c| c.is_ascii_alphanumeric()) {
++        bare.to_owned()
++    } else {
++        format!("{bare}(F)")
++    };
++    assert!(h.query_by_label(&shown).is_some(), "the first-launch menu must use the OS UI language (File heading {shown:?})");
  }

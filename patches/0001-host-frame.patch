@@ -1,47 +1,38 @@
-diff --git a/upstream/photocraft/Cargo.lock b/upstream/photocraft/Cargo.lock
-index 860de3aae0216d4184d838068e47d1edabb85a23..3dc5a40d16a63f2572cb3aec4271485445ad3790 100644
---- a/upstream/photocraft/Cargo.lock
-+++ b/upstream/photocraft/Cargo.lock
-@@ -5797,6 +5797,7 @@ dependencies = [
-  "craft-update",
-  "eframe",
-  "egui",
-+ "egui-wgpu",
-  "egui_extras",
-  "egui_kittest",
-  "epaint_default_fonts",
-@@ -5831,6 +5832,7 @@ dependencies = [
-  "toml",
-  "unicode-bidi",
-  "web-time",
-+ "wgpu",
-  "winsafe",
- ]
- 
 diff --git a/upstream/photocraft/crates/ui-egui/Cargo.toml b/upstream/photocraft/crates/ui-egui/Cargo.toml
-index 10b1838ead9dfe6d993a9f21ee24b645391b886b..a621ed8c2e33d37bffcc9f0f4f2d3e61d7630f23 100644
+index d15d2ca8d5a3e0b670691b41bf83310d9ea3d108..8304dad408e70709da65a8c72089cd0f417b7259 100644
 --- a/upstream/photocraft/crates/ui-egui/Cargo.toml
 +++ b/upstream/photocraft/crates/ui-egui/Cargo.toml
-@@ -4,6 +4,16 @@ version.workspace = true
+@@ -4,15 +4,24 @@ version.workspace = true
  edition.workspace = true
  license.workspace = true
  
-+[features]
+-[lints]
+-workspace = true
+-
+ [features]
 +default = ["eframe-host", "self-update"]
 +# The desktop window: eframe owns the event loop, the surface and the frame each pass is handed.
 +# A platform shell that owns its own window (HarmonyOS' ArkUI/XComponent, a scripted host) turns
 +# this off and drives `PhotocraftApp::host_input` / `host_logic` / `host_ui` itself.
 +eframe-host = ["dep:eframe"]
-+# Check for and install a new release (desktop and web). A package that the store updates turns
-+# this off: the app has nowhere to write a new build.
-+self-update = ["dep:craft-update"]
-+
- [lints]
- workspace = true
++# Check for and install a new release. A package that the store updates turns this off: the app
++# has nowhere to write a new build. The 0.24 rewrite folded the old `craft-update` crate into
++# craft itself, so this feature just enables craft's `update`.
++self-update = ["craft/update"]
+ # craft's component derives gate their story-suite registrations on a crate's own `suite` feature
+ # (storytold/craft-libs#2363); without one they need craft's test kit in every build. PhotoCraft runs
+ # no craft story suite, so this stays off.
+ suite = ["craft/suite"]
  
-@@ -36,7 +46,11 @@ photocraft-codecs = { workspace = true }
- photocraft-psd = { workspace = true }
- egui = { workspace = true }
++[lints]
++workspace = true
++
+ [dependencies]
+ chrono = { workspace = true }
+ craft-print = { workspace = true }
+@@ -45,7 +54,12 @@ craft-psd = { workspace = true }
+ # here so this crate builds on its own (`cargo test -p photocraft-ui-egui`) and in the browser build.
+ egui = { workspace = true, features = ["serde"] }
  egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 -eframe = { workspace = true, features = ["wgpu", "accesskit", "clipboard"] }
 +eframe = { workspace = true, optional = true, features = ["wgpu", "accesskit", "clipboard"] }
@@ -49,41 +40,44 @@ index 10b1838ead9dfe6d993a9f21ee24b645391b886b..a621ed8c2e33d37bffcc9f0f4f2d3e61
 +# the versions eframe 0.37 re-exports, so one copy of each is linked either way.
 +egui-wgpu = { version = "0.37", default-features = false }
 +wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
++# New in the 0.24 rewrite: `FxHashMap` in `input/shortcut_dispatch.rs`.
+ rustc-hash = { workspace = true }
  serde = { workspace = true }
  serde_json = { workspace = true }
- log = { workspace = true }
-@@ -53,7 +67,8 @@ web-time = { workspace = true }
+@@ -61,8 +75,10 @@ web-time = { workspace = true }
  [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
- # Floating panels open in their own OS windows on the desktop; the web keeps them in the page.
- craft-ui = { workspace = true, features = ["native-windows"] }
--craft-update = { workspace = true }
-+# Self-update: desktop and AppImage installs only.
-+craft-update = { workspace = true, optional = true }
+ # `FilePanels::pump_with`: rfd's folder picker and file paths exist on native only. Agents in the
+ # open window (`craft::automation::agents`: the link, the launcher's switch, the Agents page) too.
++# Self-update is not listed here: it rides the `self-update` feature above (`craft/update`), off
++# for store-managed packages and the HarmonyOS shell.
+ # RAW Develop's Done moves raws marked for deletion to the system's trash (`platform-trash`).
+-craft = { workspace = true, features = ["dialogs", "update", "automation-agents", "platform-trash"] }
++craft = { workspace = true, features = ["dialogs", "automation-agents", "platform-trash"] }
  rayon = { workspace = true }
  # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
  sys-locale = "=0.3.2"
 diff --git a/upstream/photocraft/crates/ui-egui/src/app.rs b/upstream/photocraft/crates/ui-egui/src/app.rs
-index a8cf267e46b6a7698e9f31a46fc7a198e283cf5f..34445ce15d49d397753ec7431113cb23b91ea9d3 100644
+index 29e37574a1f0e04cdc8aaaa19e2292851a52c8b5..d12059a6fed75ea6ad607ac0aae09918146eb9b1 100644
 --- a/upstream/photocraft/crates/ui-egui/src/app.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/app.rs
-@@ -16,6 +16,7 @@ mod files;
- pub(crate) use files::ensure_memory_to_save;
+@@ -17,6 +17,7 @@ pub(crate) use files::ensure_memory_to_save;
  mod frame;
+ pub(crate) mod framework;
  mod gpu;
 +mod host;
- mod ime;
- mod input;
  mod prefs;
-@@ -100,6 +101,8 @@ impl PhotocraftApp {
-             styled: false,
-             integrated_titlebar: false,
-             custom_titlebar: false,
+ mod targets;
+ pub(crate) mod thumbs;
+@@ -106,6 +107,8 @@ impl PhotocraftApp {
+             frame: 0,
+             notices_live: notices::Live::default(),
+             low_memory: crate::memory_warning::Watch::default(),
 +            host_titlebar: egui::Vec2::ZERO,
 +            native_doc_windows: false,
-             last_window_title: String::new(),
-             fonts_ready: false,
              last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
-@@ -245,61 +248,23 @@ impl PhotocraftApp {
+             last_canvas_layer: egui::LayerId::background(),
+             document_arrange_area: None,
+@@ -292,6 +295,10 @@ impl PhotocraftApp {
      }
  }
  
@@ -93,117 +87,68 @@ index a8cf267e46b6a7698e9f31a46fc7a198e283cf5f..34445ce15d49d397753ec7431113cb23
 +#[cfg(feature = "eframe-host")]
  impl eframe::App for PhotocraftApp {
      fn on_exit(&mut self) {
--        if let Err(err) = tool_memory::save_on_exit(self) {
--            log::warn!("Preferences: could not save the final tool state: {err}");
--        }
--        // Release a pending screenshot's image budget and answer its control request; the
--        // callback is inert afterwards (it holds only a weak slot).
--        let finished = self.captures.cancel_all("the application is closing");
--        self.finish_captures(finished);
-+        self.host_exit();
+         if let Err(err) = tool_memory::save_on_exit(self) {
+@@ -315,7 +322,7 @@ impl eframe::App for PhotocraftApp {
      }
  
      fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
 -        self.logic_frame(ctx, frame);
 +        self.logic_frame(ctx, Some(frame));
-         self.finish_type_reset_logic(ctx);
      }
  
-     /// Drain the platform's optional WinTab queue before the frame's input is processed.
-     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
--        let frame_start = gpu_canvas::now_ms();
--        if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
--            tablet_poll(raw_input.focused);
--        }
--        // An undecorated window gets its caption back when the toolkit changes its flags
--        // (maximize, restore, …): take it off again before the frame is laid out (#2246).
--        if let Some(window_frame) = self.services.window_frame.as_mut() {
--            window_frame();
--        }
--        // Native menu key equivalents become the key presses they were (see `native_menu`).
--        if let Some(menu) = self.services.native_menu.as_mut() {
--            menu.raw_input(raw_input);
--        }
--        // While a text field of a floating panel's own window has the keyboard, the dock area
--        // hands that window the text keys in this input and converts them there.
--        if craft_ui::docking::typing_window(ctx).is_none() {
--            shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
--        }
--        // Windows precision touchpads and some Linux Wayland compositors send pinches
--        // as fractional Ctrl + wheel rather than a native Zoom event (#4566).
--        // Leave Ctrl+whole-notch mouse scrolling alone, and honour the pinch preference.
--        if cfg!(any(target_os = "windows", target_os = "linux")) && self.session.prefs().enhanced_controls.zoom_with_trackpad_pinch {
--            wheel_nav::fold_legacy_pinch(ctx, raw_input);
--        }
--        self.inject_synthetic(ctx, raw_input);
--        // After the control channel's own events (`ui.type`) join the OS's, before any widget.
--        widgets::cap_text_events(&mut raw_input.events);
--        self.control_click.normalize(&mut raw_input.events, cfg!(target_os = "macos"));
--        // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
--        let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
--        stylus::pen_hold_is_no_right_click(ctx, pen_down);
--        if self.custom_titlebar {
--            titlebar::release_after_os_resize(ctx, raw_input);
--        }
--        // The OS's moves and the control channel's (injected just above).
--        let moves = raw_input.events.iter().filter(|e| matches!(e, egui::Event::PointerMoved(_))).count();
--        self.perf.stage.start(frame_start, moves);
-+        self.host_input(ctx, raw_input);
-     }
- 
-     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-@@ -311,7 +276,7 @@ impl eframe::App for PhotocraftApp {
+     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
+@@ -368,12 +375,13 @@ impl eframe::App for PhotocraftApp {
              self.ui.status = error;
              self.ui.status_error = true;
          }
 -        self.ui_frame(ui, frame);
 +        self.ui_frame(ui, Some(frame));
-         self.finish_type_reset_pass(ui.ctx());
      }
  }
+ 
+ /// The boxed app is what the test harness holds: the 85 KiB app lives in one heap allocation, not in
+ /// every frame between the test and the harness's first pass.
++#[cfg(feature = "eframe-host")]
+ impl eframe::App for Box<PhotocraftApp> {
+     fn on_exit(&mut self) {
+         (**self).on_exit();
 diff --git a/upstream/photocraft/crates/ui-egui/src/app/frame.rs b/upstream/photocraft/crates/ui-egui/src/app/frame.rs
-index 1b51f3aaba9ef9c981ffb35200606b1523847c5d..514dd624d0dd443871544444835e9d1895e1bf48 100644
+index 6cb562bdb04b39f9884afcf4b6320b886af82d53..54a404b36f0b9faac24e893a2dc7fa8dddc79a20 100644
 --- a/upstream/photocraft/crates/ui-egui/src/app/frame.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/app/frame.rs
-@@ -31,8 +31,9 @@ impl PhotocraftApp {
+@@ -51,8 +51,9 @@ impl PhotocraftApp {
          !opening && self.ui.chrome.shows_home(n, self.session.prefs().general.auto_show_home_screen)
      }
  
 -    /// Shared logic body. A wrapping host owns the final reset tail after its own work.
 -    pub fn logic_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-+    /// Shared logic body. A wrapping host owns the final reset tail after its own work, and
-+    /// passes no frame (`None`) when it is the window itself.
++    /// Shared logic body. A shell that owns its own window passes no frame (`None`); the desktop
++    /// eframe host passes the frame it is handed.
 +    pub fn logic_frame(&mut self, ctx: &egui::Context, parent: Option<&crate::file_dialog::ParentFrame>) {
          self.cap_frame_rate();
-         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
-         // Caps Lock state read from the OS once per frame (see `Services::caps_lock`): the canvas
-@@ -81,7 +82,7 @@ impl PhotocraftApp {
-         crate::dock::persist_pending(self, ctx);
-         prefs_ui::tick(self, ctx);
-         updates_ui::tick(self, ctx);
+         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
+         // automation client here too.
+@@ -103,7 +104,7 @@ impl PhotocraftApp {
+         updates_ui::tick(self);
+         #[cfg(not(target_arch = "wasm32"))]
+         crate::text::installed_fonts::tick(self, ctx);
 -        monitor_status::poll_frame(self, ctx, frame);
 +        monitor_status::poll_frame(self, ctx, parent);
          // Control requests and persisted preferences can change the language in this frame.
          i18n::sync_context(ctx, &self.session.prefs().interface.language);
-         type_tool::sync_font_names(ctx, self.session.prefs().type_.show_font_names_in_english);
-@@ -146,12 +147,12 @@ impl PhotocraftApp {
-         if self.captures.any_unissued() || self.synthetic_batch.is_some() || !self.synthetic.is_empty() {
-             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-         }
--        self.poll_file_dialog(ctx, Some(frame));
-+        self.poll_file_dialog(ctx, parent);
+         // The runtime's close path, which asks PhotoCraft when the window was asked to close.
+@@ -156,7 +157,7 @@ impl PhotocraftApp {
      }
  
-     /// Shared UI body. A wrapping host must call `finish_type_reset_pass` after return,
-     /// including when this body returns early without drawing an editor.
+     /// Shared UI body.
 -    pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
 +    pub fn ui_frame(&mut self, ui: &mut egui::Ui, parent: Option<&crate::file_dialog::ParentFrame>) {
          let ctx = ui.ctx().clone();
-         // One control owner even when this callback cannot draw the custom editor.
-         if !self.fonts_ready
-@@ -192,7 +193,15 @@ impl PhotocraftApp {
-             return;
-         }
+         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
+         // only this phase counts toward settling.
+@@ -167,7 +168,15 @@ impl PhotocraftApp {
+         self.hover_layer = None;
+         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
          let t0 = gpu_canvas::now_ms();
 -        self.perf.stage.ui_start(t0, frame.info().cpu_usage);
 +        // eframe measures the frame it hosted; a shell without it has no reading to offer.
@@ -218,15 +163,19 @@ index 1b51f3aaba9ef9c981ffb35200606b1523847c5d..514dd624d0dd443871544444835e9d18
          // A software adapter or CPU mode chosen at startup is every document's reason.
          crate::render_path::frame(self);
          // Every frame that started its stage record closes it, whichever way `ui_body` returns.
-@@ -233,7 +242,7 @@ impl PhotocraftApp {
-         // polling it even when the platform would otherwise put the event loop to sleep.
-         jobs_ui::keep_polling(self, &ctx);
-         // Menus and buttons in this frame may have asked for a file dialog.
--        self.poll_file_dialog(&ctx, Some(frame));
-+        self.poll_file_dialog(&ctx, parent);
-         // The Type tool's IME descriptor is the last writer of this pass: every panel and the
-         // canvas have finished mutating the model, and an absent/focus-moved editor ends here.
-         type_tool::sync_ime(self, &ctx);
+@@ -204,8 +213,10 @@ impl PhotocraftApp {
+         // answers first, then the dialog's reply is applied once for the pass. The framework's
+         // dialog service delivers every reply, the web's async completion included.
+         // PLAN: `pump_files` is written by top-w28 (and `Services::files` by dialogs-w59); it does not exist yet.
+-        #[cfg(not(target_arch = "wasm32"))]
+-        self.pump_files(frame);
++        #[cfg(all(not(target_arch = "wasm32"), feature = "eframe-host"))]
++        if let Some(frame) = parent {
++            self.pump_files(frame);
++        }
+         self.poll_file_dialog();
+         // Issue any due `ui.screenshot` now that this pass's state is settled: a queued request
+         // that has waited its passes and animation delay captures exactly this frame.
 diff --git a/upstream/photocraft/crates/ui-egui/src/app/gpu.rs b/upstream/photocraft/crates/ui-egui/src/app/gpu.rs
 index b38536ab6b8b0283d88343ab3c2d22ec80d5387d..406920f060b17f0a41e69a113b2ce3dd4dea3669 100644
 --- a/upstream/photocraft/crates/ui-egui/src/app/gpu.rs
@@ -251,10 +200,10 @@ index b38536ab6b8b0283d88343ab3c2d22ec80d5387d..406920f060b17f0a41e69a113b2ce3dd
  
 diff --git a/upstream/photocraft/crates/ui-egui/src/app/host.rs b/upstream/photocraft/crates/ui-egui/src/app/host.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..89cecae7c2185510666563138cbcb8bbbc1d72e2
+index 0000000000000000000000000000000000000000..38758ce91e7a9e947eae399ae0f150138739631e
 --- /dev/null
 +++ b/upstream/photocraft/crates/ui-egui/src/app/host.rs
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,71 @@
 +//! The frame a host that is not eframe drives.
 +//!
 +//! On the desktop eframe owns the window: its event loop delivers the input, and each pass is
@@ -266,52 +215,38 @@ index 0000000000000000000000000000000000000000..89cecae7c2185510666563138cbcb8bb
 +//! [`PhotocraftApp::host_logic`], then [`PhotocraftApp::host_ui`]. Keep `host_ui` last, and call
 +//! it exactly once per frame that ran `host_input`: it closes the frame's stage record.
 +
-+use super::{PhotocraftApp, gpu_canvas, shortcuts, stylus, titlebar, widgets, wheel_nav};
++use super::{PhotocraftApp, gpu_canvas, native_menu, shortcuts, stylus};
 +
 +impl PhotocraftApp {
 +    /// Input: the events the host collected since the previous frame, adjusted in place.
 +    ///
-+    /// Everything here rewrites the events the widgets will see, so it must run before any
-+    /// widget: the host's own title-bar handling, then the shortcuts that turn clipboard keys
-+    /// into text, then the events the control channel injected.
++    /// The adjustments the desktop's `raw_input_hook` runs, in the same order, so a shell without
++    /// eframe hands the widgets exactly what the eframe host would: the framework's pre-input
++    /// pass, the installed-font and tablet drains, the caption fix, the native menu, the
++    /// clipboard keys, the stale-input withdrawal and the pen contacts.
 +    pub fn host_input(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
 +        let frame_start = gpu_canvas::now_ms();
-+        // Drain the platform's optional WinTab queue before the frame's input is processed
-+        // (v0.21.0). A shell with no tablet simply leaves the service unset.
++        let brush_repeats = crate::shortcut_dispatch::brush_shortcut_repeats(self, raw_input);
++        self.framework_before_input_with_repeat(ctx, brush_repeats);
++        #[cfg(not(target_arch = "wasm32"))]
++        crate::text::installed_fonts::on_input(raw_input);
 +        if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
-+            tablet_poll(raw_input.focused);
++            tablet_poll(ctx, raw_input);
 +        }
 +        // An undecorated window gets its caption back when the toolkit changes its flags
 +        // (maximize, restore, …): take it off again before the frame is laid out (#2246).
 +        if let Some(window_frame) = self.services.window_frame.as_mut() {
 +            window_frame();
 +        }
-+        // Native menu key equivalents become the key presses they were (see `native_menu`).
-+        if let Some(menu) = self.services.native_menu.as_mut() {
-+            menu.raw_input(raw_input);
-+        }
-+        // While a text field of a floating panel's own window has the keyboard, the dock area
-+        // hands that window the text keys in this input and converts them there.
-+        if craft_ui::docking::typing_window(ctx).is_none() {
-+            shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
-+        }
-+        // Windows precision touchpads and some Linux Wayland compositors send pinches
-+        // as fractional Ctrl + wheel rather than a native Zoom event (#4566).
-+        // Leave Ctrl+whole-notch mouse scrolling alone, and honour the pinch preference.
-+        if cfg!(any(target_os = "windows", target_os = "linux")) && self.session.prefs().enhanced_controls.zoom_with_trackpad_pinch {
-+            wheel_nav::fold_legacy_pinch(ctx, raw_input);
-+        }
-+        self.inject_synthetic(ctx, raw_input);
-+        // After the control channel's own events (`ui.type`) join the OS's, before any widget.
-+        widgets::cap_text_events(&mut raw_input.events);
-+        self.control_click.normalize(&mut raw_input.events, cfg!(target_os = "macos"));
++        // Native menu clicks become the commands they fire (see `native_menu`).
++        native_menu::poll(self, ctx);
++        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
++        #[cfg(not(target_arch = "wasm32"))]
++        self.withdraw_stale_input(ctx);
 +        // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
 +        let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
 +        stylus::pen_hold_is_no_right_click(ctx, pen_down);
-+        if self.custom_titlebar {
-+            titlebar::release_after_os_resize(ctx, raw_input);
-+        }
-+        // The OS's moves and the control channel's (injected just above).
++        // The OS's moves.
 +        let moves = raw_input.events.iter().filter(|e| matches!(e, egui::Event::PointerMoved(_))).count();
 +        self.perf.stage.start(frame_start, moves);
 +    }
@@ -319,32 +254,33 @@ index 0000000000000000000000000000000000000000..89cecae7c2185510666563138cbcb8bb
 +    /// Logic: the frame's work before anything is drawn (commands, jobs, documents, prefs).
 +    pub fn host_logic(&mut self, ctx: &egui::Context) {
 +        self.logic_frame(ctx, None);
-+        self.finish_type_reset_logic(ctx);
 +    }
 +
 +    /// The UI pass: draw the editor into a full-window `Ui` and close the frame's stage record.
 +    pub fn host_ui(&mut self, ui: &mut egui::Ui) {
 +        self.ui_frame(ui, None);
-+        self.finish_type_reset_pass(ui.ctx());
 +    }
 +
-+    /// Closing the window: keep what the app remembers across runs and answer pending captures.
-+    /// A host calls this once, after its last frame; the desktop reaches it through `on_exit`.
++    /// Closing the window: the body the desktop's `on_exit` runs — save what the app remembers
++    /// across runs, close the control channel, and fire the host's exit hook. A host calls this
++    /// once, after its last frame.
 +    pub fn host_exit(&mut self) {
 +        if let Err(err) = super::tool_memory::save_on_exit(self) {
-+            log::warn!("Preferences: could not save the final tool selection: {err}");
++            log::warn!("Preferences: could not save the final tool state: {err}");
 +        }
-+        // Release a pending screenshot's image budget and answer its control request; the
-+        // callback is inert afterwards (it holds only a weak slot).
-+        let finished = self.captures.cancel_all("the application is closing");
-+        self.finish_captures(finished);
++        #[cfg(not(target_arch = "wasm32"))]
++        self.close_control();
++        if let Some(at_exit) = self.services.at_exit.take() {
++            at_exit();
++        }
 +    }
 +}
+\ No newline at end of file
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs b/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs
-index b2881a834549ad3b573b7835b01f0614431b1c74..4289761fe374f4ac4dff0a8106742f8b2dd14e51 100644
+index a3caa9865bb3776d126a6cf8d0f2204fd4083201..9a04a7bb072c24a12875762d2b8f00eb10d0d997 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs
-@@ -118,7 +118,7 @@ pub(crate) struct Redraw {
+@@ -138,7 +138,7 @@ pub(crate) struct Redraw {
      doc: Arc<Document>,
      display: u64,
      text_gamma: u32,
@@ -353,7 +289,7 @@ index b2881a834549ad3b573b7835b01f0614431b1c74..4289761fe374f4ac4dff0a8106742f8b
      /// Uploaded blocks of `doc` kept for [`Kept`] (empty once over `cap`), and their bytes.
      collected: Vec<Option<Vec<u8>>>,
      collected_bytes: u64,
-@@ -162,7 +162,7 @@ pub(crate) struct Kept {
+@@ -182,7 +182,7 @@ pub(crate) struct Kept {
      id: DocId,
      display: u64,
      text_gamma: u32,
@@ -362,7 +298,7 @@ index b2881a834549ad3b573b7835b01f0614431b1c74..4289761fe374f4ac4dff0a8106742f8b
      blocks: Vec<Rect>,
      texels: Vec<Vec<u8>>,
      bytes: u64,
-@@ -174,7 +174,7 @@ impl Kept {
+@@ -194,7 +194,7 @@ impl Kept {
      /// else it holds), so a stale composite can't come back; Arc-shared tiles compare without
      /// reading their pixels. Besides the document, the display transform and the text gamma
      /// ([`text_gamma`]) decide the texels.
@@ -371,7 +307,7 @@ index b2881a834549ad3b573b7835b01f0614431b1c74..4289761fe374f4ac4dff0a8106742f8b
          self.display == display
              && self.text_gamma == text_gamma
              && self.format == format
-@@ -193,7 +193,7 @@ pub(crate) struct KeptComposites {
+@@ -213,7 +213,7 @@ pub(crate) struct KeptComposites {
  
  impl KeptComposites {
      /// The kept redraw of exactly this state, now the newest.
@@ -380,7 +316,7 @@ index b2881a834549ad3b573b7835b01f0614431b1c74..4289761fe374f4ac4dff0a8106742f8b
          let i = self.entries.iter().position(|k| k.matches(doc, display, text_gamma, format, blocks))?;
          let k = self.entries.remove(i)?;
          self.entries.push_front(k);
-@@ -461,7 +461,7 @@ struct Spawn {
+@@ -679,7 +679,7 @@ struct Spawn {
      display: Option<Arc<CanvasDisplay>>,
      display_key: u64,
      text_gamma: u32,
@@ -389,20 +325,20 @@ index b2881a834549ad3b573b7835b01f0614431b1c74..4289761fe374f4ac4dff0a8106742f8b
      visible: Rect,
      blocks: Vec<Rect>,
      pending: Vec<bool>,
-@@ -549,7 +549,7 @@ fn spawn(app: &mut PhotocraftApp, ctx: &egui::Context, s: Spawn) {
- fn draw(
+@@ -781,7 +781,7 @@ fn draw(
      doc: &Document,
      display: Option<&CanvasDisplay>,
+     prefix: &photocraft_compose::PrefixCache,
 -    format: eframe::wgpu::TextureFormat,
 +    format: wgpu::TextureFormat,
+     first: Option<(u32, Rect)>,
      blocks: &[Rect],
      todo: &[usize],
-     stop: &AtomicBool,
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs b/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs
-index b6f92778593e4cd598b14ee9e8e6af8fe9d43f51..8a525af57e3c43314ea9e3230db2b2f8645b4743 100644
+index ff9f162404422e780d6bf13d2c5975c21cae2eb9..afb5132a8de7527c9b3a39f4f1f9ebf481947c5d 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs
-@@ -29,8 +29,8 @@ use std::collections::HashMap;
+@@ -26,8 +26,8 @@ use std::collections::HashMap;
  use std::num::NonZeroU64;
  use std::sync::atomic::Ordering;
  
@@ -426,24 +362,57 @@ index 5e280a05afbb763f4664a29eaacef971592aca17..d095ba9ecd99bc538fb9fcc26027927b
      let mut state = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
      if !matches!(*state, BuildState::NotStarted) {
          return;
+diff --git a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs
+index c725ffa1658bb2cfe4e664d0edfdda8270dc735b..fd5b8f98726724b32a9992686b81b4b397cc486e 100644
+--- a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs
++++ b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs
+@@ -65,8 +65,8 @@ fn five_documents() -> (Box<PhotocraftApp>, egui::Context) {
+ fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
+     let mut output = ctx.run_ui(Default::default(), |ui| {
+         let mut frame = eframe::Frame::_new_kittest();
+-        app.logic_frame(ui.ctx(), &mut frame);
+-        app.ui_frame(ui, &mut frame);
++        app.logic_frame(ui.ctx(), Some(&mut frame));
++        app.ui_frame(ui, Some(&mut frame));
+     });
+     output.textures_delta.clear();
+ }
+diff --git a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs
+index 8e7192411a95b29885d52a6a842783fea968dc4d..58d4a02fe7f8434b42274725d576cedced2533a3 100644
+--- a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs
++++ b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs
+@@ -64,8 +64,8 @@ fn five_documents() -> (Box<PhotocraftApp>, egui::Context) {
+ fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
+     let mut output = ctx.run_ui(Default::default(), |ui| {
+         let mut frame = eframe::Frame::_new_kittest();
+-        app.logic_frame(ui.ctx(), &mut frame);
+-        app.ui_frame(ui, &mut frame);
++        app.logic_frame(ui.ctx(), Some(&mut frame));
++        app.ui_frame(ui, Some(&mut frame));
+     });
+     output.textures_delta.clear();
+ }
 diff --git a/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs b/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
-index 9e1ea1cb8b8abe51034bbf0db811a07b71f99dcf..1023f6983269fe0c9ec0b3255b324fddad83d18d 100644
+index bdb19d4a57ac61018fa6974bfa0bbbbd29063f2a..3457713494bb5ab562e585d3e46515a5ad7a0126 100644
 --- a/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
-@@ -11,7 +11,7 @@
- use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
  use std::sync::{Arc, Mutex, OnceLock};
  
+ use craft::imaging::raw::RawDevelopSettings as CameraRaw;
 -use eframe::wgpu;
++// The GPU API is reached directly, not through `eframe::wgpu`: a platform shell that owns its
++// own window (HarmonyOS' ArkUI/XComponent) builds without the `eframe-host` feature, and the
++// direct dependency is the same version eframe re-exports, so one copy is linked either way.
 +use wgpu;
- use photocraft_algo::camera_raw::CameraRaw;
+ use photocraft_algo::camera_raw::DevelopInputs;
  use photocraft_gpu::{CameraRawDevelop, DeviceHealth};
  
 diff --git a/upstream/photocraft/crates/ui-egui/src/file_dialog.rs b/upstream/photocraft/crates/ui-egui/src/file_dialog.rs
-index cfec9c0f05e622627711088f641333a03227cc3e..aa91df9a0dd2b123805bd845c8a1d93842a4cc63 100644
+index cbc014657f713c306c7d0b49e79a2198195f1d0f..0371934821894184eb19e7ee6ee6b20fa1ad6508 100644
 --- a/upstream/photocraft/crates/ui-egui/src/file_dialog.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/file_dialog.rs
-@@ -67,9 +67,17 @@ impl FileDialogReply {
+@@ -78,6 +78,14 @@ impl FileDialogReply {
      }
  }
  
@@ -455,96 +424,20 @@ index cfec9c0f05e622627711088f641333a03227cc3e..aa91df9a0dd2b123805bd845c8a1d938
 +#[cfg(not(feature = "eframe-host"))]
 +pub type ParentFrame = ();
 +
- /// Show a file dialog and return at once, answering through the reply when the user is done.
- /// The window (`None` in tests) is the dialog's parent.
--pub type FileDialogFn = Box<dyn FnMut(FileDialogRequest, Option<&eframe::Frame>, FileDialogReply)>;
-+pub type FileDialogFn = Box<dyn FnMut(FileDialogRequest, Option<&ParentFrame>, FileDialogReply)>;
- 
- /// What to do with the answer (`None`: cancelled).
- type Then = Box<dyn FnOnce(&mut PhotocraftApp, Option<FileDialogAnswer>) -> Result<Value, String>>;
-@@ -92,6 +100,14 @@ pub(crate) struct Pending {
- 
- /// The error of a cancelled dialog: not reported, since backing out is the user's choice.
- pub(crate) const CANCELLED: &str = "cancelled";
-+thread_local! {
-+    /// The next folder request is for output (see [`PhotocraftApp::ask_output_folder`]).
-+    static FOLDER_FOR_OUTPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-+    /// The next single-file open may be a photo (Place, Replace Contents): keep `pick_open`
-+    /// (files-vs-gallery chooser on HarmonyOS) instead of `pick_import`.
-+    static OPEN_ALLOWS_GALLERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-+}
-+
- const UNEXPECTED: &str = "the file dialog gave an unexpected answer";
- 
- impl PhotocraftApp {
-@@ -109,7 +125,38 @@ impl PhotocraftApp {
-         then: impl FnOnce(&mut Self, FileDialogAnswer) -> Result<Value, String> + 'static,
-     ) -> Result<Value, String> {
-         if self.services.file_dialog.is_none() {
--            return Err(CANCELLED.into());
-+            // Existing synchronous hosts (HarmonyOS) select capability-bearing targets at once.
-+            let answer = match &request {
-+                FileDialogRequest::Save { suggested } => self.services.pick_save.as_mut().and_then(|pick| pick(suggested)).map(FileDialogAnswer::SaveTo),
-+                FileDialogRequest::Open { multiple: true, .. } if self.services.pick_open_paths.is_some() => {
-+                    self.services.pick_open_paths.as_mut().and_then(|pick| pick()).map(FileDialogAnswer::Paths)
-+                }
-+                // Single-file imports (notes, presets, scripts, path_pick staging, …) prefer
-+                // `pick_import` so HarmonyOS can open the file manager without the document
-+                // "from where" source chooser that File › Open uses.
-+                FileDialogRequest::Open { multiple: false, .. }
-+                    if self.services.pick_import.is_some() && !OPEN_ALLOWS_GALLERY.with(|g| g.replace(false)) =>
-+                {
-+                    match self.services.pick_import.as_mut().and_then(|pick| pick()) {
-+                        Some((name, bytes)) => Some(FileDialogAnswer::Contents(name, bytes?)),
-+                        None => None,
-+                    }
-+                }
-+                FileDialogRequest::Open { .. } => match self.services.pick_open.as_mut().and_then(|pick| pick()) {
-+                    Some((name, bytes)) => Some(FileDialogAnswer::Contents(name, bytes?)),
-+                    None => None,
-+                },
-+                // Sync hosts answer folders through `pick_folder` (HarmonyOS); without one, cancel.
-+                FileDialogRequest::Folder { .. } => {
-+                    let output = FOLDER_FOR_OUTPUT.with(|o| o.replace(false));
-+                    match self.services.pick_folder.as_mut().and_then(|pick| pick(output)) {
-+                        Some(Ok(path)) => Some(FileDialogAnswer::FolderTo(path)),
-+                        Some(Err(why)) => return Err(why),
-+                        None => None,
-+                    }
-+                }
-+            };
-+            return then(self, answer.ok_or(CANCELLED)?);
-         }
-         if self.file_dialog.is_some() {
-             return Err("a file dialog is already open".into());
-@@ -138,6 +185,16 @@ impl PhotocraftApp {
-         })
-     }
- 
-+    /// [`Self::ask_folder`] for a folder the command writes into (an export or batch output).
-+    /// Synchronous hosts' [`crate::Services::pick_folder`] is told so: a device without a folder
-+    /// picker can offer its own writable folder for output, but not for input.
-+    pub(crate) fn ask_output_folder(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-+        FOLDER_FOR_OUTPUT.with(|o| o.set(true));
-+        let r = self.ask_folder(then);
-+        FOLDER_FOR_OUTPUT.with(|o| o.set(false));
-+        r
-+    }
-+
-     /// Ask where to save: `then` gets the chosen path, with a lowercase extension when
-     /// Preferences ▸ File Handling › Lowercase Extension is on (its default). When that, or the
-     /// extension added to a bare name, changes the path to one where a file exists, the app asks
-@@ -369,7 +426,7 @@ impl PhotocraftApp {
- 
-     /// Called every frame: shows a queued dialog with `parent` (the window) as its parent, and
-     /// continues the action that asked once the answer is in. Its errors go to the status bar.
--    pub fn poll_file_dialog(&mut self, ctx: &egui::Context, parent: Option<&eframe::Frame>) {
-+    pub fn poll_file_dialog(&mut self, ctx: &egui::Context, parent: Option<&ParentFrame>) {
-         let Some(p) = self.file_dialog.as_mut() else { return };
-         if p.held.is_some() {
-             // The question whether to replace answers through `answer_replace`. Closed without an
+ /// Show a web file dialog and return at once, answering through the reply when the user is done.
+ #[cfg(target_arch = "wasm32")]
+ pub type FileDialogFn = Box<dyn FnMut(FileDialogRequest, Option<&eframe::Frame>, FileDialogReply)>;
+@@ -518,7 +526,7 @@ impl PhotocraftApp {
+     /// input of its own to apply: the panels hold the only state. The Save extension policy comes
+     /// from Preferences ▸ File Handling: lowercase an upper-case extension when that is on, and
+     /// always add the suggested extension to a bare name (the format follows the extension).
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(all(not(target_arch = "wasm32"), feature = "eframe-host"))]
+     pub(crate) fn pump_files(&mut self, parent: &eframe::Frame) {
+         let policy = craft::dialogs::service::ExtensionPolicy {
+             lowercase: self.session.prefs().file_handling.lowercase_extension,
 diff --git a/upstream/photocraft/crates/ui-egui/src/lib.rs b/upstream/photocraft/crates/ui-egui/src/lib.rs
-index 7a56e9b703d8ce8bfcff233cac6b00f75628cd65..a8714ebfaa33e4ad57fe945df9495347488618f4 100644
+index fdf98ca3e25efe42a38ed1a474036125c069d74c..2eaa12aa877f6c4c843c7a70dcac4a7560fa166e 100644
 --- a/upstream/photocraft/crates/ui-egui/src/lib.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/lib.rs
 @@ -11,7 +11,7 @@
@@ -553,32 +446,40 @@ index 7a56e9b703d8ce8bfcff233cac6b00f75628cd65..a8714ebfaa33e4ad57fe945df9495347
  /// prompt shows both, and an AppImage's menu entry gets the icon.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
- pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
+ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
      icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.photocraft.png")),
      accent: Some([0x2f, 0x7b, 0xf5]),
-@@ -27,6 +27,8 @@ macro_rules! tl {
- mod brush_mode_menu;
- pub mod canvas;
- pub mod control;
-+pub mod path_pick;
-+pub mod window_fullscreen;
- pub mod dialogs;
- pub mod dock;
- pub(crate) mod edit_session;
-@@ -483,6 +485,12 @@ pub struct PhotocraftApp {
-     /// Windows and Linux: the window has no OS decorations and the app's top bar is the title bar
-     /// (caption buttons, window dragging and edge resizing, `titlebar`).
-     pub custom_titlebar: bool,
+@@ -256,9 +256,12 @@ pub use services::{
+     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
+     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
+     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
+-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
++    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
+     WindowFrameFn, WriteFn,
+ };
++/// eframe's storage carries the window state; only the desktop host that owns an eframe window saves one.
++#[cfg(feature = "eframe-host")]
++pub use services::SaveWindowFn;
+ pub(crate) use services::{opaque_layer, saves_flat_in_place};
+ pub use text::cjk_fonts;
+ pub use text::direction;
+@@ -450,6 +453,15 @@ pub struct PhotocraftApp {
+     pub(crate) notices_live: notices::Live,
+     /// The low-memory warning's schedule and state (`memory_warning`).
+     pub(crate) low_memory: memory_warning::Watch,
 +    /// A wrapping host's window chrome: (left, width) of the drag area the titlebar draws into,
-+    /// so clicks inside it stay out of the canvas. Zero without a host titlebar.
++    /// so clicks inside it stay out of the canvas. Zero without a host titlebar. The HarmonyOS
++    /// shell sets this from `chrome::titlebar_geometry`; the title bar keeps the app-drawn
++    /// controls clear of the host's own caption buttons at that far end.
 +    pub host_titlebar: egui::Vec2,
 +    /// Whether the host opens documents in its own windows (the 2in1 multi-window mode); the
 +    /// web's window.open document flow and the desktop's separate windows are not used then.
++    /// Set by the HarmonyOS shell; nothing in this crate reads it yet.
 +    pub native_doc_windows: bool,
-     /// Last window title sent to the OS (`ViewportCommand::Title`, see `panels::sync_window_title`):
-     /// sent again only when it changes, so idle frames don't spam the backend.
-     last_window_title: String,
-@@ -699,7 +707,7 @@ pub struct PhotocraftApp {
+     /// Screen rect of the main canvas last frame (for overlays and the navigator).
+     pub last_canvas_rect: egui::Rect,
+     /// The egui layer the main canvas was drawn on last frame: preset drops target it.
+@@ -725,7 +737,7 @@ pub struct PhotocraftApp {
      gpu: Option<gpu_canvas::GpuCanvas>,
      /// The device the window itself draws with, and its health flag: the GPU canvas's, or one
      /// watched for the CPU canvas (see `gpu_status::check_window`).
@@ -587,8 +488,8 @@ index 7a56e9b703d8ce8bfcff233cac6b00f75628cd65..a8714ebfaa33e4ad57fe945df9495347
      /// That device was lost: frames draw nothing and the app closes once its work is saved (#3438).
      window_lost: bool,
      /// When (in `egui::InputState::time`) to try saving unsaved work for recovery again after a
-@@ -707,7 +715,7 @@ pub struct PhotocraftApp {
-     window_recovery_retry: Option<f64>,
+@@ -737,7 +749,7 @@ pub struct PhotocraftApp {
+     gpu_panic_attempts: u32,
      /// The render state the GPU canvas was built on, kept after it is dropped so Retry GPU can
      /// build a new one on the same device (see `gpu_status::choose_recovery`, #6577).
 -    gpu_render_state: Option<eframe::egui_wgpu::RenderState>,
@@ -596,11 +497,26 @@ index 7a56e9b703d8ce8bfcff233cac6b00f75628cd65..a8714ebfaa33e4ad57fe945df9495347
      /// Why the GPU canvas was dropped (see `gpu_status::fall_back`).
      gpu_fault: Option<photocraft_gpu::Fault>,
      /// Out-of-memory errors this session after which the GPU canvas was rebuilt by itself (#6564).
+diff --git a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs
+index 27432203d952ca5f6cdf8a4e8e57dd838319bce2..d634a4e6674b71ea6bc682fbef1d43629269e604 100644
+--- a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs
++++ b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs
+@@ -30,8 +30,8 @@ fn batch(input: &str, output: &str) -> (Box<PhotocraftApp>, egui::Context, Dialo
+     let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
+     let mut output_frame = ctx.run_ui(Default::default(), |ui| {
+         let mut frame = eframe::Frame::_new_kittest();
+-        app.logic_frame(ui.ctx(), &mut frame);
+-        app.ui_frame(ui, &mut frame);
++        app.logic_frame(ui.ctx(), Some(&mut frame));
++        app.ui_frame(ui, Some(&mut frame));
+     });
+     output_frame.textures_delta.clear();
+     set(&mut app, &ctx, id, "input", json!(input));
 diff --git a/upstream/photocraft/crates/ui-egui/src/monitor_status.rs b/upstream/photocraft/crates/ui-egui/src/monitor_status.rs
-index 2350e6dc30dc0babc5c9ea208a05d38057e6e914..9021cd5cf32d1a0834ede434f59383531c8707c4 100644
+index ad5c93c2847b58363bc54968424ac6c6e027abc4..052d5297fb518a1fb3cae7911139dc847e3df082 100644
 --- a/upstream/photocraft/crates/ui-egui/src/monitor_status.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/monitor_status.rs
-@@ -69,14 +69,19 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
+@@ -86,14 +86,19 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
      poll_with_output_name(app, ctx, None);
  }
  
@@ -625,523 +541,6 @@ index 2350e6dc30dc0babc5c9ea208a05d38057e6e914..9021cd5cf32d1a0834ede434f5938353
      poll(app, ctx);
  }
  
-diff --git a/upstream/photocraft/crates/ui-egui/src/path_pick.rs b/upstream/photocraft/crates/ui-egui/src/path_pick.rs
-new file mode 100644
-index 0000000000000000000000000000000000000000..978f019edc7bcf28847de6326510205ab50ed36c
---- /dev/null
-+++ b/upstream/photocraft/crates/ui-egui/src/path_pick.rs
-@@ -0,0 +1,339 @@
-+//! Path fields on sandboxed hosts (HarmonyOS).
-+//!
-+//! A sandboxed app cannot read or write the user's files by path, so a typed path is useless
-+//! there. When the host sets [`crate::Services::path_pickers_only`], every field that takes a
-+//! file or folder path is drawn read-only, with a "Choose…" button beside it that opens the
-+//! system file manager. The answer fills the field:
-+//!
-+//! - a file the command reads is copied into the host's sandbox ([`crate::Services::sandbox_dir`],
-+//!   under `imports/`, `plugins/` or `icc/`) and the field names that copy;
-+//! - a folder is whatever path the host's folder picker answered (a folder the system granted
-+//!   the app, or one of the app's own folders).
-+//!
-+//! Other hosts keep the ordinary text field: [`locked_field`] draws nothing and returns `false`.
-+//!
-+//! The button only records a [`Request`] in egui memory; [`crate::dialogs::show`] starts it once
-+//! the dialog's fields are written back, so a picker answered within the frame (synchronous
-+//! hosts) isn't overwritten by the frame's copy of the fields.
-+
-+use std::path::{Path, PathBuf};
-+
-+use serde_json::{Map, Value, json};
-+
-+use crate::PhotocraftApp;
-+
-+/// What a path field takes.
-+#[derive(Clone, Debug, PartialEq, Eq)]
-+pub enum PickKind {
-+    /// A file the command reads (any extension when `extensions` is empty). Sandboxed hosts copy
-+    /// it under `stage`.
-+    File { extensions: Vec<String>, stage: Stage },
-+    /// A folder the command reads from.
-+    InputFolder,
-+    /// A folder the command writes into.
-+    OutputFolder,
-+    /// A file the command writes: its folder is chosen, the field's file name (else
-+    /// `default_name`) is kept.
-+    OutputFile { default_name: String },
-+    /// A folder of `*.wasm` plug-ins. Sandboxed hosts copy the plug-ins into `plugins/` and the
-+    /// field names that folder, so they still load after the folder grant has lapsed.
-+    PluginFolder,
-+}
-+
-+/// Where a picked file is copied in the sandbox.
-+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-+pub enum Stage {
-+    Imports,
-+    Plugins,
-+    Profiles,
-+}
-+
-+impl Stage {
-+    pub fn folder(self) -> &'static str {
-+        match self {
-+            Stage::Imports => "imports",
-+            Stage::Plugins => "plugins",
-+            Stage::Profiles => "icc",
-+        }
-+    }
-+}
-+
-+/// A "Choose…" click: the dialog field (a JSON pointer into the dialog's fields) to fill.
-+#[derive(Clone, Debug, PartialEq, Eq)]
-+pub struct Request {
-+    pub pointer: String,
-+    pub kind: PickKind,
-+}
-+
-+fn only_id() -> egui::Id {
-+    egui::Id::unique("photocraft-path-pickers-only")
-+}
-+
-+fn request_id() -> egui::Id {
-+    egui::Id::unique("photocraft-path-pick-request")
-+}
-+
-+/// Record, for this frame's widgets, whether path fields are picker-only.
-+pub fn publish(ctx: &egui::Context, on: bool) {
-+    ctx.data_mut(|d| d.insert_temp(only_id(), on));
-+}
-+
-+/// Whether path fields are picker-only (see [`publish`]).
-+pub fn pickers_only(ctx: &egui::Context) -> bool {
-+    ctx.data(|d| d.get_temp::<bool>(only_id())).unwrap_or(false)
-+}
-+
-+/// Ask for a picker for the field at `pointer` (started after the dialog is drawn).
-+pub fn request(ctx: &egui::Context, pointer: &str, kind: PickKind) {
-+    ctx.data_mut(|d| d.insert_temp(request_id(), Request { pointer: pointer.to_string(), kind }));
-+}
-+
-+/// The request recorded this frame, if any.
-+pub fn take_request(ctx: &egui::Context) -> Option<Request> {
-+    ctx.data_mut(|d| {
-+        let r = d.get_temp::<Request>(request_id());
-+        d.remove::<Request>(request_id());
-+        r
-+    })
-+}
-+
-+/// The "Choose…" button's label.
-+pub fn choose_label() -> &'static str {
-+    tl!("Choose…")
-+}
-+
-+/// Draws the picker-only version of a path field (a disabled field showing `value`, then a
-+/// "Choose…" button) and returns `true`, when path fields are picker-only and `kind` is a path
-+/// field. Otherwise draws nothing and returns `false`: the caller draws its ordinary field.
-+pub fn locked_field(ui: &mut egui::Ui, kind: Option<PickKind>, pointer: &str, value: &str, width: f32) -> bool {
-+    let Some(kind) = kind.filter(|_| pickers_only(ui.ctx())) else { return false };
-+    ui.horizontal(|ui| {
-+        let mut shown = value.to_string();
-+        ui.add_enabled(false, egui::TextEdit::singleline(&mut shown).desired_width((width - 70.0).max(80.0))).on_disabled_hover_text(value);
-+        if crate::widgets::secondary_button(ui, choose_label(), 64.0).clicked() {
-+            request(ui.ctx(), pointer, kind);
-+        }
-+    });
-+    true
-+}
-+
-+const IMAGE_EXTENSIONS: &[&str] = &["psd", "psb", "png", "jpg", "jpeg", "tif", "tiff", "webp", "bmp", "gif"];
-+
-+fn file(extensions: &[&str], stage: Stage) -> Option<PickKind> {
-+    Some(PickKind::File { extensions: extensions.iter().map(|e| (*e).to_string()).collect(), stage })
-+}
-+
-+/// The path field `key` of `command`'s dialog (`"prefs"` with a dotted preference path for
-+/// Preferences), or `None` when it isn't a path.
-+pub fn kind_for(command: &str, key: &str) -> Option<PickKind> {
-+    match (command, key) {
-+        ("plugin.install", "path") => file(&["wasm"], Stage::Plugins),
-+        ("plugin.reload", "path") | ("prefs", "plugIns.additionalPluginsFolder") => Some(PickKind::PluginFolder),
-+        ("prefs", "historyLog.filePath") => Some(PickKind::OutputFile { default_name: "PhotoCraft History Log.txt".into() }),
-+        ("filter.distort.displace", "mapPath") => file(&["psd", "psb"], Stage::Imports),
-+        (c, "file") if c.ends_with(".colorLookup") => file(&["cube", "3dl", "look"], Stage::Imports),
-+        ("image.variables", "pixelReplacement") => file(IMAGE_EXTENSIONS, Stage::Imports),
-+        // Input folders (batch / photography / contact sheet).
-+        (
-+            "file.automate.batch"
-+                | "file.scripts.imageProcessor"
-+                | "file.automate.lensCorrection"
-+                | "file.automate.contactSheetII",
-+            "input",
-+        ) => Some(PickKind::InputFolder),
-+        ("file.automate.photomerge" | "file.automate.mergeToHdrPro", "paths") => Some(PickKind::InputFolder),
-+        // Output folders (batch / export / package / droplet).
-+        (
-+            "file.automate.batch"
-+                | "file.scripts.imageProcessor"
-+                | "file.automate.lensCorrection"
-+                | "file.automate.createDroplet",
-+            "output",
-+        ) => Some(PickKind::OutputFolder),
-+        (
-+            "file.export.layersToFiles"
-+                | "file.export.layerCompsToFiles"
-+                | "file.export.artboardsToFiles"
-+                | "file.export.dataSetsAsFiles"
-+                | "file.package",
-+            "dir",
-+        ) => Some(PickKind::OutputFolder),
-+        // Output files kept under a chosen folder.
-+        ("file.export.artboardsToPdf", "path") => Some(PickKind::OutputFile { default_name: "Artboards.pdf".into() }),
-+        ("file.export.colorLookupTables", "path") => Some(PickKind::OutputFile { default_name: "Color Lookup.cube".into() }),
-+        ("file.export.pathsToIllustrator", "path") => Some(PickKind::OutputFile { default_name: "Paths.ai".into() }),
-+        ("file.automate.createDroplet", "path") => Some(PickKind::OutputFile { default_name: "Action.pcdroplet".into() }),
-+        _ => None,
-+    }
-+}
-+
-+/// Standard subfolders under the app's DOWNLOAD document directory (`~/Downloads/<bundle>`).
-+pub const OUTPUT_SUBDIRS: &[&str] = &["processed", "batch", "corrected", "exports", "droplet-output", "package"];
-+
-+/// The host's system-visible document folder (HarmonyOS DOWNLOAD), when set.
-+pub fn documents_root(app: &PhotocraftApp) -> Option<&str> {
-+    app.services.documents_dir.as_deref().filter(|s| !s.is_empty())
-+}
-+
-+/// Ensures `documents_dir/<sub>` exists and returns it. Falls back to the active document's
-+/// folder (desktop) or `"."` when the host has no document directory.
-+pub fn documents_output_dir(app: &PhotocraftApp, sub: &str) -> String {
-+    let root = documents_root(app).map(str::to_string).unwrap_or_else(|| {
-+        app.session
-+            .active()
-+            .and_then(|d| d.path.as_deref())
-+            .and_then(|p| p.rfind(['/', '\\']).map(|i| p[..i].to_string()))
-+            .unwrap_or_else(|| ".".into())
-+    });
-+    if sub.is_empty() {
-+        return root;
-+    }
-+    let dir = Path::new(&root).join(sub);
-+    if let Err(e) = std::fs::create_dir_all(&dir) {
-+        // Still return the intended path so the field shows where output should go.
-+        let _ = e;
-+    }
-+    dir.to_string_lossy().into_owned()
-+}
-+
-+/// Creates every [`OUTPUT_SUBDIRS`] entry under `root` (startup on HarmonyOS).
-+pub fn ensure_output_subdirs(root: &Path) {
-+    for sub in OUTPUT_SUBDIRS {
-+        let _ = std::fs::create_dir_all(root.join(sub));
-+    }
-+}
-+
-+/// A picked file's name reduced to a safe file name (no folders, no control characters).
-+pub fn safe_name(name: &str) -> String {
-+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
-+    let clean: String = base.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
-+    if clean.is_empty() || clean == "." || clean == ".." { "file".into() } else { clean }
-+}
-+
-+/// The sandbox folder for `stage` under `sandbox`, created if missing.
-+pub fn stage_dir(sandbox: &Path, stage: Stage) -> Result<PathBuf, String> {
-+    let dir = sandbox.join(stage.folder());
-+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-+    Ok(dir)
-+}
-+
-+/// Copies a picked file's bytes into the sandbox; the copy's path.
-+pub fn stage_bytes(sandbox: &Path, stage: Stage, name: &str, bytes: &[u8]) -> Result<String, String> {
-+    let path = stage_dir(sandbox, stage)?.join(safe_name(name));
-+    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-+    Ok(path.to_string_lossy().into_owned())
-+}
-+
-+/// Copies the `*.wasm` files of `from` into the sandbox's `plugins/`; that folder's path.
-+pub fn stage_plugins(sandbox: &Path, from: &Path) -> Result<String, String> {
-+    let dir = stage_dir(sandbox, Stage::Plugins)?;
-+    if from == dir {
-+        return Ok(dir.to_string_lossy().into_owned());
-+    }
-+    let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
-+    let mut copied = 0;
-+    for e in entries.flatten() {
-+        let p = e.path();
-+        if p.is_file() && p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("wasm")) {
-+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-+            std::fs::copy(&p, dir.join(safe_name(&name))).map_err(|e| format!("{}: {e}", p.display()))?;
-+            copied += 1;
-+        }
-+    }
-+    if copied == 0 {
-+        return Err(format!("{}: no .wasm plug-ins in this folder", from.display()));
-+    }
-+    Ok(dir.to_string_lossy().into_owned())
-+}
-+
-+/// Sets the dialog field at `pointer` (`/a/b/0/c`), creating the last key of an object.
-+pub fn set_pointer(fields: &mut Map<String, Value>, pointer: &str, value: Value) -> Result<(), String> {
-+    let mut root = Value::Object(std::mem::take(fields));
-+    let result = (|| {
-+        let (parent, last) = pointer.rsplit_once('/').ok_or("bad field pointer")?;
-+        let last = last.replace("~1", "/").replace("~0", "~");
-+        let slot = if parent.is_empty() { Some(&mut root) } else { root.pointer_mut(parent) };
-+        match slot {
-+            Some(Value::Object(o)) => {
-+                o.insert(last, value);
-+                Ok(())
-+            }
-+            Some(Value::Array(a)) => {
-+                let i: usize = last.parse().map_err(|_| "bad field pointer")?;
-+                *a.get_mut(i).ok_or("the field is gone")? = value;
-+                Ok(())
-+            }
-+            _ => Err("the field is gone".to_string()),
-+        }
-+    })();
-+    if let Value::Object(o) = root {
-+        *fields = o;
-+    }
-+    result
-+}
-+
-+fn fill(app: &mut PhotocraftApp, dialog: u64, pointer: &str, value: String) -> Result<Value, String> {
-+    let d = app.ui.dialog_mut(dialog).ok_or("the dialog was closed")?;
-+    set_pointer(&mut d.fields, pointer, json!(value))?;
-+    Ok(Value::Null)
-+}
-+
-+fn sandbox(app: &PhotocraftApp) -> Option<PathBuf> {
-+    app.services.sandbox_dir.as_deref().map(PathBuf::from)
-+}
-+
-+/// Shows the picker for `request` on dialog `dialog`; the answer fills the field. Errors (but
-+/// not Cancel) go to the status bar.
-+pub fn start(app: &mut PhotocraftApp, dialog: u64, request: Request) {
-+    let Request { pointer, kind } = request;
-+    let current = app
-+        .ui
-+        .dialogs
-+        .iter()
-+        .find(|d| d.id == dialog)
-+        .and_then(|d| Value::Object(d.fields.clone()).pointer(&pointer).and_then(Value::as_str).map(str::to_string));
-+    let result = match kind {
-+        PickKind::File { extensions, stage } => {
-+            let exts: Vec<&str> = extensions.iter().map(String::as_str).collect();
-+            app.pick_file_bytes_filtered(&exts, move |app, name, bytes| {
-+                let path = match sandbox(app) {
-+                    Some(root) => stage_bytes(&root, stage, &name, &bytes)?,
-+                    // Desktop: the name is the file's path.
-+                    None => name,
-+                };
-+                if stage == Stage::Profiles {
-+                    photocraft_engine::installed_profiles::refresh();
-+                }
-+                fill(app, dialog, &pointer, path)
-+            })
-+        }
-+        PickKind::InputFolder => app.ask_folder(move |app, path| fill(app, dialog, &pointer, path)),
-+        PickKind::OutputFolder => app.ask_output_folder(move |app, path| fill(app, dialog, &pointer, path)),
-+        PickKind::OutputFile { default_name } => {
-+            let name = current
-+                .as_deref()
-+                .and_then(|c| Path::new(c).file_name())
-+                .map(|n| n.to_string_lossy().into_owned())
-+                .filter(|n| !n.is_empty())
-+                .unwrap_or(default_name);
-+            app.ask_output_folder(move |app, dir| fill(app, dialog, &pointer, Path::new(&dir).join(&name).to_string_lossy().into_owned()))
-+        }
-+        PickKind::PluginFolder => app.ask_folder(move |app, dir| {
-+            let path = match sandbox(app) {
-+                Some(root) => stage_plugins(&root, Path::new(&dir))?,
-+                None => dir,
-+            };
-+            fill(app, dialog, &pointer, path)
-+        }),
-+    };
-+    if let Err(e) = result
-+        && e != crate::file_dialog::CANCELLED
-+    {
-+        app.ui.status = e;
-+        app.ui.status_error = true;
-+    }
-+}
-+
-+#[cfg(test)]
-+#[path = "path_pick_tests.rs"]
-+mod tests;
-diff --git a/upstream/photocraft/crates/ui-egui/src/path_pick_tests.rs b/upstream/photocraft/crates/ui-egui/src/path_pick_tests.rs
-new file mode 100644
-index 0000000000000000000000000000000000000000..21c4d42bfd248ecc2adf4072c02278a96a80a350
---- /dev/null
-+++ b/upstream/photocraft/crates/ui-egui/src/path_pick_tests.rs
-@@ -0,0 +1,166 @@
-+use super::*;
-+use crate::Services;
-+
-+fn temp(tag: &str) -> PathBuf {
-+    let dir = std::env::temp_dir().join(format!("photocraft-path-pick-{tag}-{}", std::process::id()));
-+    let _ = std::fs::remove_dir_all(&dir);
-+    std::fs::create_dir_all(&dir).unwrap();
-+    dir
-+}
-+
-+fn sandboxed(sandbox: &Path, services: Services) -> PhotocraftApp {
-+    PhotocraftApp::new(
-+        photocraft_engine::Session::new(),
-+        Services { path_pickers_only: true, sandbox_dir: Some(sandbox.to_string_lossy().into_owned()), ..services },
-+    )
-+}
-+
-+#[test]
-+fn path_fields_are_known_by_command_and_key() {
-+    assert_eq!(kind_for("plugin.install", "path"), file(&["wasm"], Stage::Plugins));
-+    assert_eq!(kind_for("prefs", "plugIns.additionalPluginsFolder"), Some(PickKind::PluginFolder));
-+    assert_eq!(kind_for("file.automate.batch", "input"), Some(PickKind::InputFolder));
-+    assert_eq!(kind_for("file.automate.batch", "output"), Some(PickKind::OutputFolder));
-+    assert_eq!(kind_for("file.export.layersToFiles", "dir"), Some(PickKind::OutputFolder));
-+    assert_eq!(kind_for("file.package", "dir"), Some(PickKind::OutputFolder));
-+    assert_eq!(kind_for("file.automate.contactSheetII", "input"), Some(PickKind::InputFolder));
-+    assert_eq!(kind_for("file.automate.createDroplet", "output"), Some(PickKind::OutputFolder));
-+    assert!(matches!(kind_for("file.export.artboardsToPdf", "path"), Some(PickKind::OutputFile { .. })));
-+    assert!(matches!(kind_for("file.export.pathsToIllustrator", "path"), Some(PickKind::OutputFile { .. })));
-+    assert!(matches!(kind_for("image.adjustments.colorLookup", "file"), Some(PickKind::File { .. })));
-+    // Not paths: names, prefixes, ordinary text.
-+    assert_eq!(kind_for("file.automate.batch", "naming"), None);
-+    assert_eq!(kind_for("file.export.layersToFiles", "prefix"), None);
-+    assert_eq!(kind_for("prefs", "interface.language"), None);
-+}
-+
-+#[test]
-+fn picked_names_lose_their_folders() {
-+    assert_eq!(safe_name("/storage/Users/a/b.wasm"), "b.wasm");
-+    assert_eq!(safe_name("..\\x?.icc"), "x_.icc");
-+    assert_eq!(safe_name(".."), "file");
-+    assert_eq!(safe_name(""), "file");
-+}
-+
-+#[test]
-+fn pointers_set_nested_fields_and_create_missing_keys() {
-+    let mut f = serde_json::from_value::<Map<String, Value>>(json!({"values": {"plugIns": {"a": 1}}, "list": [{"value": ""}]})).unwrap();
-+    set_pointer(&mut f, "/values/plugIns/additionalPluginsFolder", json!("/x")).unwrap();
-+    set_pointer(&mut f, "/list/0/value", json!("/y")).unwrap();
-+    set_pointer(&mut f, "/path", json!("/z")).unwrap();
-+    assert_eq!(f["values"]["plugIns"]["additionalPluginsFolder"], "/x");
-+    assert_eq!(f["values"]["plugIns"]["a"], 1);
-+    assert_eq!(f["list"][0]["value"], "/y");
-+    assert_eq!(f["path"], "/z");
-+    assert!(set_pointer(&mut f, "/gone/key", json!(1)).is_err());
-+    assert!(set_pointer(&mut f, "/list/3/value", json!(1)).is_err());
-+    assert_eq!(f["path"], "/z", "a failed set keeps the fields");
-+}
-+
-+#[test]
-+fn the_field_is_locked_only_on_picker_only_hosts() {
-+    let ctx = egui::Context::default();
-+    PhotocraftApp::setup_context(&ctx, Default::default());
-+    let mut drawn = Vec::new();
-+    for on in [false, true] {
-+        ctx.run_ui(Default::default(), |ui| {
-+            publish(ui.ctx(), on);
-+            drawn.push(locked_field(ui, kind_for("plugin.install", "path"), "/path", "", 270.0));
-+            // Not a path field: always the caller's own field.
-+            drawn.push(locked_field(ui, None, "/name", "", 270.0));
-+        })
-+        .textures_delta
-+        .clear();
-+    }
-+    assert_eq!(drawn, [false, false, true, false]);
-+}
-+
-+#[test]
-+fn a_picked_plugin_is_copied_into_the_sandbox() {
-+    let sandbox = temp("plugin");
-+    let mut app =
-+        sandboxed(&sandbox, Services { pick_open: Some(Box::new(|| Some(("/outside/Blur.wasm".into(), Ok(b"\0asm".to_vec()))))), ..Default::default() });
-+    let id = crate::filter_dialog::open(&mut app, "plugin.install").unwrap();
-+    start(&mut app, id, Request { pointer: "/path".into(), kind: kind_for("plugin.install", "path").unwrap() });
-+    let want = sandbox.join("plugins").join("Blur.wasm");
-+    assert_eq!(app.ui.dialog_mut(id).unwrap().fields["path"], json!(want.to_string_lossy()));
-+    assert_eq!(std::fs::read(&want).unwrap(), b"\0asm");
-+    assert!(!app.ui.status_error, "{}", app.ui.status);
-+}
-+
-+#[test]
-+fn folders_come_from_the_host_picker_with_their_purpose() {
-+    let sandbox = temp("folder");
-+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-+    let log = asked.clone();
-+    let mut app = sandboxed(
-+        &sandbox,
-+        Services {
-+            pick_folder: Some(Box::new(move |output| {
-+                log.borrow_mut().push(output);
-+                Some(Ok(if output { "/granted/out".into() } else { "/granted/in".into() }))
-+            })),
-+            ..Default::default()
-+        },
-+    );
-+    let id = app.ui.open_dialog(
-+        crate::state::DialogKind::Command,
-+        serde_json::from_value(json!({"__form": true, "input": "", "output": "", "path": "/old/Board.pdf"})).unwrap(),
-+    );
-+    start(&mut app, id, Request { pointer: "/input".into(), kind: PickKind::InputFolder });
-+    start(&mut app, id, Request { pointer: "/output".into(), kind: PickKind::OutputFolder });
-+    start(&mut app, id, Request { pointer: "/path".into(), kind: kind_for("file.export.artboardsToPdf", "path").unwrap() });
-+    let f = &app.ui.dialog_mut(id).unwrap().fields;
-+    assert_eq!(f["input"], "/granted/in");
-+    assert_eq!(f["output"], "/granted/out");
-+    assert_eq!(f["path"], json!(Path::new("/granted/out").join("Board.pdf").to_string_lossy()), "the file name is kept");
-+    assert_eq!(*asked.borrow(), [false, true, true]);
-+}
-+
-+#[test]
-+fn a_folder_picker_error_is_reported_and_cancel_is_not() {
-+    let sandbox = temp("folder-error");
-+    let mut answers = vec![None, Some(Err("this device can't choose folders".to_string()))].into_iter();
-+    let mut app = sandboxed(&sandbox, Services { pick_folder: Some(Box::new(move |_| answers.next().flatten())), ..Default::default() });
-+    let id = app.ui.open_dialog(crate::state::DialogKind::Command, serde_json::from_value(json!({"__form": true, "input": ""})).unwrap());
-+    start(&mut app, id, Request { pointer: "/input".into(), kind: PickKind::InputFolder });
-+    assert!(!app.ui.status_error);
-+    start(&mut app, id, Request { pointer: "/input".into(), kind: PickKind::InputFolder });
-+    assert!(app.ui.status_error);
-+    assert_eq!(app.ui.status, "this device can't choose folders");
-+    assert_eq!(app.ui.dialog_mut(id).unwrap().fields["input"], "");
-+}
-+
-+#[test]
-+fn a_plugin_folder_is_copied_into_the_sandbox() {
-+    let sandbox = temp("plugin-folder");
-+    let outside = temp("plugin-folder-outside");
-+    std::fs::write(outside.join("a.wasm"), b"a").unwrap();
-+    std::fs::write(outside.join("notes.txt"), b"n").unwrap();
-+    let from = outside.to_string_lossy().into_owned();
-+    let mut app = sandboxed(&sandbox, Services { pick_folder: Some(Box::new(move |_| Some(Ok(from.clone())))), ..Default::default() });
-+    let id =
-+        app.ui.open_dialog(crate::state::DialogKind::Command, serde_json::from_value(json!({"values": {"plugIns": {"additionalPluginsFolder": ""}}})).unwrap());
-+    start(&mut app, id, Request { pointer: "/values/plugIns/additionalPluginsFolder".into(), kind: PickKind::PluginFolder });
-+    let dir = sandbox.join("plugins");
-+    assert_eq!(app.ui.dialog_mut(id).unwrap().fields["values"]["plugIns"]["additionalPluginsFolder"], json!(dir.to_string_lossy()));
-+    assert!(dir.join("a.wasm").is_file());
-+    assert!(!dir.join("notes.txt").exists());
-+    // A folder without plug-ins says so.
-+    let empty = temp("plugin-folder-empty");
-+    assert!(stage_plugins(&sandbox, &empty).unwrap_err().contains("no .wasm"));
-+}
-+
-+#[test]
-+fn documents_output_dir_uses_host_documents_root() {
-+    let root = temp("docs-root");
-+    let mut app = sandboxed(&temp("unused-sandbox"), Services { documents_dir: Some(root.to_string_lossy().into_owned()), ..Default::default() });
-+    let processed = documents_output_dir(&app, "processed");
-+    assert_eq!(processed, root.join("processed").to_string_lossy());
-+    assert!(root.join("processed").is_dir());
-+    ensure_output_subdirs(&root);
-+    for sub in OUTPUT_SUBDIRS {
-+        assert!(root.join(sub).is_dir(), "{sub}");
-+    }
-+    let _ = &mut app;
-+}
 diff --git a/upstream/photocraft/crates/ui-egui/src/texel_guard.rs b/upstream/photocraft/crates/ui-egui/src/texel_guard.rs
 index 28bca7c55b7e04462d879832cf0be32ba6040bd9..07c4cb1a897b12fe8dfab7990b5fe98175b52c47 100644
 --- a/upstream/photocraft/crates/ui-egui/src/texel_guard.rs
@@ -1155,283 +554,180 @@ index 28bca7c55b7e04462d879832cf0be32ba6040bd9..07c4cb1a897b12fe8dfab7990b5fe981
  use egui::{Color32, FullOutput, ImageData, TexturesDelta};
  
  /// What a fully transparent texel is uploaded as.
-diff --git a/upstream/photocraft/crates/ui-egui/src/tools/type_tool/ime_tests.rs b/upstream/photocraft/crates/ui-egui/src/tools/type_tool/ime_tests.rs
-index a63ede17a0dbed4946219ed1e430d872a1ef9f90..6f9e6d0f31ebde98a5f77bb313aeb8d6a4413d06 100644
---- a/upstream/photocraft/crates/ui-egui/src/tools/type_tool/ime_tests.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/tools/type_tool/ime_tests.rs
-@@ -1034,9 +1034,10 @@ fn reset_harness(app: PhotocraftApp) -> egui_kittest::Harness<'static, ResetHarn
-         })
-         .build_ui_state(
-             |ui, state: &mut ResetHarness| {
--                let mut frame = eframe::Frame::_new_kittest();
--                state.app.logic_frame(ui.ctx(), &mut frame);
--                state.app.ui_frame(ui, &mut frame);
-+                // The host seam takes `Option<&ParentFrame>`: a shell without eframe has no window.
-+                let frame = eframe::Frame::_new_kittest();
-+                state.app.logic_frame(ui.ctx(), Some(&frame));
-+                state.app.ui_frame(ui, Some(&frame));
-                 if state.stock {
-                     egui::Window::new("Reset font fixture").show(ui.ctx(), |ui| {
-                         let button = ui.make_persistent_id(egui::IdSalt::new("reset-font"));
+diff --git a/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs b/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs
+index 1cc8554f7121760720f1216fb68ef068c0678f33..56e4061f6349894a43a0be8bbfbb0f02cf4b1950 100644
+--- a/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs
++++ b/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs
+@@ -53,8 +53,8 @@ pub(super) fn frames(app: Box<PhotocraftApp>, events: Vec<egui::Event>) -> Box<P
+     let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_context(ctx).build_app(
+         |ui, app: &mut PhotocraftApp| {
+             let mut frame = eframe::Frame::_new_kittest();
+-            app.logic_frame(ui.ctx(), &mut frame);
+-            app.ui_frame(ui, &mut frame);
++            app.logic_frame(ui.ctx(), Some(&mut frame));
++            app.ui_frame(ui, Some(&mut frame));
+         },
+         app,
+     );
 diff --git a/upstream/photocraft/crates/ui-egui/src/updates_ui.rs b/upstream/photocraft/crates/ui-egui/src/updates_ui.rs
-index ee4489e4a6b75e5a0a05615422554dd644337c27..4fcdffc190147c5a9e852f59c5f1839c8b28f919 100644
+index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb0f47cb53 100644
 --- a/upstream/photocraft/crates/ui-egui/src/updates_ui.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/updates_ui.rs
-@@ -9,13 +9,13 @@ pub(crate) struct Runtime {
-     startup_checked: bool,
-     notified_version: Option<String>,
-     /// The startup prompt and the self-update behind it (desktop).
+@@ -4,20 +4,22 @@ use serde_json::Value;
+ 
+ use crate::PhotocraftApp;
+ 
+-/// The update checker's state (desktop); the web build has none.
++/// The update checker's state (desktop); the web build has none. Every field rides the
++/// `self-update` feature: a store-managed package (the HarmonyOS shell) has no updater to hold,
++/// and craft's `update` module -- and so these types -- do not exist without it.
+ pub(crate) struct Runtime {
+     /// The one checker: the startup prompt, the manual check, the installation and the last update's outcome.
 -    #[cfg(not(target_arch = "wasm32"))]
 +    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     updater: craft_update::updater::Updater,
-     /// What the last self-update came to, shown in the result window until it is closed.
+     updater: Option<craft::update::updater::Updater>,
+     /// The check-result dialog on the dialog host, while one is open.
 -    #[cfg(not(target_arch = "wasm32"))]
 +    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     last_update: craft_update::updater::Status,
-     /// The check running was asked for with Help ▸ Check for Updates.
+     result_dialog: Option<craft::ui::dialog::DialogId>,
+     /// The last update's outcome opened the result window; it opens once, so closing it with `ui.set` stays closed.
 -    #[cfg(not(target_arch = "wasm32"))]
 +    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     requested: bool,
+     outcome_announced: bool,
  }
  
-@@ -24,18 +24,18 @@ impl Default for Runtime {
-         Self {
-             startup_checked: false,
-             notified_version: None,
--            #[cfg(not(target_arch = "wasm32"))]
-+            #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-             updater: craft_update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION),
--            #[cfg(not(target_arch = "wasm32"))]
-+            #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-             last_update: craft_update::updater::Status::Idle,
--            #[cfg(not(target_arch = "wasm32"))]
-+            #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-             requested: false,
-         }
-     }
- }
- 
- /// The release the engine found, as `craft-update` knows it.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
- fn release_of(found: &photocraft_engine::updates_cmds::Release) -> craft_update::Release {
-     craft_update::Release {
-         tag: format!("v{}", found.version),
-@@ -62,7 +62,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, params: Value
-         // A release the user dismissed is offered again by a manual check.
-         app.updates_rt.notified_version = None;
-         // The window shows this check from now on.
--        #[cfg(not(target_arch = "wasm32"))]
-+        #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-         {
-             app.updates_rt.requested = true;
-             app.updates_rt.updater.dismiss_status();
-@@ -76,7 +76,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, params: Value
+ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: impl FnOnce() -> T) -> Option<T> {
+     identity.is_some_and(crate::os_window::stable_services_for).then(make)
  }
- 
- pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
--    #[cfg(not(target_arch = "wasm32"))]
-+    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     if let Some(read) = app.services.last_update.take() {
-         use craft_update::updater::Status as Shown;
-         app.updates_rt.last_update = match read() {
-@@ -95,7 +95,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
-     {
-         app.updates_rt.notified_version = Some(release.version.clone());
-         app.ui.updates_open = true;
--        #[cfg(not(target_arch = "wasm32"))]
-+        #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-         {
-             let updater = &mut app.updates_rt.updater;
-             updater.offer(release_of(release));
-@@ -106,7 +106,7 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
-             }
+@@ -25,20 +27,20 @@ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: i
+ impl Default for Runtime {
+     fn default() -> Self {
+         Self {
+-            #[cfg(not(target_arch = "wasm32"))]
++            #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+             updater: stable_updater(crate::os_window::selected_identity(), || {
+                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
+             }),
+-            #[cfg(not(target_arch = "wasm32"))]
++            #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+             result_dialog: None,
+-            #[cfg(not(target_arch = "wasm32"))]
++            #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+             outcome_announced: false,
          }
      }
--    #[cfg(not(target_arch = "wasm32"))]
-+    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     if !matches!(app.session.updates.status, Status::Checking) {
-         app.updates_rt.requested = false;
-     }
-@@ -124,10 +124,10 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+ }
+ 
+ /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+ pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
+     let updater = app.updates_rt.updater.as_mut().ok_or_else(|| {
+         if crate::os_window::stable_services_allowed() { "Update checks are not available here" } else { "Nightly updates are managed by ArtCraft Launcher" }
+@@ -48,15 +50,16 @@ pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Valu
+     Ok(serde_json::json!({"status": "checking"}))
+ }
+ 
+-/// Update checks need a desktop install.
+-#[cfg(target_arch = "wasm32")]
++/// Update checks need a desktop install and the `self-update` feature: the web build and a
++/// store-managed package (the HarmonyOS shell) have no updater.
++#[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
+ pub(crate) fn check(_app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
+     Err("Update checks are not available here".into())
+ }
+ 
+ /// Once per pass: the check at start when the preference is on (the `Updater` runs it once per
+ /// launch), else only the read of the last update's outcome (also once, inside the `Updater`).
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+ pub(crate) fn tick(app: &mut PhotocraftApp) {
+     use craft::update::updater::Status;
+     let Some(updater) = app.updates_rt.updater.as_mut() else { return };
+@@ -71,17 +74,17 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
      }
  }
  
+-/// The web build has no checker.
 -#[cfg(target_arch = "wasm32")]
++/// The web build and a store-managed package have no checker.
++#[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
+ pub(crate) fn tick(_app: &mut PhotocraftApp) {}
+ 
+-/// The web build has no checker.
+-#[cfg(target_arch = "wasm32")]
++/// The web build and a store-managed package have no checker.
 +#[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
  pub(crate) fn show(_app: &mut PhotocraftApp, _ctx: &egui::Context) {}
  
+ /// Drives the updater's own prompt and the check-result dialog on the framework dialog host. Runs
+ /// before `DialogHost::run`.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
  pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
-     let mut download: Option<String> = None;
-     {
-@@ -172,7 +172,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
- /// What the open result window shows: the updater's answer to a manual check (an update installing
- /// or ready, or a version the launcher keeps), else the last self-update's outcome, else the
- /// engine's check.
+     use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+     use craft::update::updater::{Action, Status};
+@@ -139,19 +142,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
+ }
+ 
+ /// The updater's installation progress or error line, for `ui.inspect`.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
- fn shown_status(app: &PhotocraftApp) -> craft_update::updater::Status {
-     use craft_update::updater::Status as Shown;
-     let updater = app.updates_rt.updater.status();
-@@ -189,7 +189,7 @@ fn shown_status(app: &PhotocraftApp) -> craft_update::updater::Status {
+ pub(crate) fn status_message(app: &PhotocraftApp) -> Option<String> {
+     app.updates_rt.updater.as_ref()?.status_message()
+ }
  
- /// The engine's check state as the result dialog shows it. An available release goes to the
- /// startup prompt, so the dialog draws nothing for it.
+-/// The web build has no updater, so no message.
+-#[cfg(target_arch = "wasm32")]
++/// The web build and a store-managed package have no updater, so no message.
++#[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
+ pub(crate) fn status_message(_app: &PhotocraftApp) -> Option<String> {
+     None
+ }
+ 
+ /// Offers `version` as an available release, as a check at start would, for the snapshot example.
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
- fn check_status(status: &Status) -> craft_update::updater::Status {
-     use craft_update::updater::Status as Shown;
-     match status {
-@@ -314,7 +314,7 @@ mod tests {
+ pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
+     if app.updates_rt.updater.is_none() {
+         // The snapshot harness can offer a synthetic release without enabling live checks.
+@@ -172,6 +175,10 @@ pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
+     app.ui.updates_open = true;
+ }
+ 
++/// The web build and a store-managed package have no updater to offer a release to.
++#[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
++pub fn preview_release(_app: &mut PhotocraftApp, _version: &str, _url: &str) {}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -185,7 +192,7 @@ mod tests {
      }
  
      #[test]
 -    #[cfg(not(target_arch = "wasm32"))]
 +    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     fn startup_update_prompt_appears_and_can_be_dismissed() {
-         let (mut app, _, sender) = app();
-         let ctx = egui::Context::default();
-@@ -337,7 +337,7 @@ mod tests {
-         assert!(app.updates_rt.updater.prompt_open());
-     }
- 
--    #[cfg(not(target_arch = "wasm32"))]
-+    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     fn press_escape(app: &mut PhotocraftApp, ctx: &egui::Context) {
-         let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-         let mut output = ctx.run_ui(egui::RawInput { events: vec![escape], ..Default::default() }, |ui| show(app, ui.ctx()));
-@@ -345,7 +345,7 @@ mod tests {
+     fn a_ui_harness_has_no_updater_even_with_automatic_checks_on() {
+         let mut app = app();
+         assert!(app.session.prefs().general.automatically_check_updates);
+@@ -195,7 +202,7 @@ mod tests {
      }
  
      #[test]
 -    #[cfg(not(target_arch = "wasm32"))]
 +    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     fn the_last_update_opens_the_result_window_once_until_it_is_closed() {
-         use craft_update::updater::Status as Shown;
-         let (mut app, _, _) = app();
-@@ -364,7 +364,7 @@ mod tests {
+     fn manual_check_works_when_automatic_checks_are_off_and_opens_status() {
+         let (started, checks) = mpsc::channel();
+         let started = Mutex::new(started);
+@@ -240,7 +247,7 @@ mod tests {
      }
+ }
  
-     #[test]
--    #[cfg(not(target_arch = "wasm32"))]
-+    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
-     fn a_failed_update_is_reported_until_a_manual_check_replaces_it() {
-         use craft_update::updater::Status as Shown;
-         let (mut app, calls, _) = app();
-diff --git a/upstream/photocraft/crates/ui-egui/src/window_fullscreen.rs b/upstream/photocraft/crates/ui-egui/src/window_fullscreen.rs
-new file mode 100644
-index 0000000000000000000000000000000000000000..73fe403dfea09d2c078e91f1f386a1225366aab8
---- /dev/null
-+++ b/upstream/photocraft/crates/ui-egui/src/window_fullscreen.rs
-@@ -0,0 +1,109 @@
-+//! Optional host-window full screen (HarmonyOS system bars hidden). The host injects
-+//! [`WindowFullscreen`] through `Services`; without it nothing here is shown, so every other
-+//! platform is unchanged. The host owns the real window state: [`request`] only asks, and the host
-+//! reports the outcome (also when the system leaves full screen by itself) through `is_active`.
-+
-+use crate::{PhotocraftApp, i18n};
-+
-+/// Control-command id that toggles host full screen from a host or automation. The menu entry
-+/// point is Photoshop's View › Screen Mode (`F`), which routes here when a host offers it.
-+pub const COMMAND: &str = "window.fullscreen.toggle";
-+
-+pub struct WindowFullscreen {
-+    /// Whether the host window is currently full screen (read every frame; the host requests a
-+    /// repaint itself when the state changes).
-+    pub is_active: Box<dyn Fn() -> bool>,
-+    /// Ask the host to enter (`true`) or leave (`false`) full screen.
-+    pub request: Box<dyn Fn(bool)>,
-+}
-+
-+/// Whether the host offers full screen at all.
-+pub fn available(app: &PhotocraftApp) -> bool {
-+    app.services.window_fullscreen.is_some()
-+}
-+
-+/// The host window's current state; `false` without a host service.
-+pub fn active(app: &PhotocraftApp) -> bool {
-+    app.services.window_fullscreen.as_ref().is_some_and(|f| (f.is_active)())
-+}
-+
-+/// English label of the action the next click performs (translated when drawn).
-+pub fn label(active: bool) -> &'static str {
-+    if active { "Exit Full Screen" } else { "Enter Full Screen" }
-+}
-+
-+/// Toggle: ask the host for the opposite of its current state.
-+pub fn toggle(app: &PhotocraftApp) -> bool {
-+    let Some(f) = app.services.window_fullscreen.as_ref() else { return false };
-+    let target = !(f.is_active)();
-+    (f.request)(target);
-+    target
-+}
-+
-+/// The translated label, for tooltips and menu text.
-+pub fn tr_label(active: bool) -> String {
-+    i18n::tr(i18n::current(), label(active)).to_owned()
-+}
-+
-+/// Follow the state the host reports, without asking it again: the system can leave full screen on
-+/// its own (a gesture, a resize out of full screen) or refuse the request. Screen Mode is where the
-+/// chrome reads it from, so both stay in step.
-+pub fn adopt(app: &mut PhotocraftApp, ctx: &egui::Context, on: bool) {
-+    let full = app.ui.view.screen_mode != "standard";
-+    if full == on {
-+        return;
-+    }
-+    app.ui.view.screen_mode = if on { "fullScreen" } else { "standard" }.to_owned();
-+    // Tab's view of the chrome lasts only while in Full Screen Mode, as on the desktop.
-+    app.ui.panels.full_screen_chrome = false;
-+    ctx.request_repaint();
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+    use std::cell::Cell;
-+    use std::rc::Rc;
-+
-+    #[test]
-+    fn labels_follow_the_next_action() {
-+        assert_eq!(label(false), "Enter Full Screen");
-+        assert_eq!(label(true), "Exit Full Screen");
-+        // The label is translated for the interface language (English when a catalogue lacks it).
-+        assert_eq!(tr_label(false), i18n::tr(i18n::current(), "Enter Full Screen"));
-+    }
-+
-+    #[test]
-+    fn toggle_requests_the_opposite_of_the_host_state() {
-+        let state = Rc::new(Cell::new(false));
-+        let asked = Rc::new(Cell::new(None));
-+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-+        assert!(!available(&app) && !toggle(&app));
-+        let (s, a) = (state.clone(), asked.clone());
-+        app.services.window_fullscreen = Some(WindowFullscreen { is_active: Box::new(move || s.get()), request: Box::new(move |on| a.set(Some(on))) });
-+        assert!(available(&app) && !active(&app));
-+        assert!(toggle(&app));
-+        assert_eq!(asked.get(), Some(true));
-+        state.set(true);
-+        assert!(active(&app) && !toggle(&app));
-+        assert_eq!(asked.get(), Some(false));
-+    }
-+
-+    #[test]
-+    fn adopt_mirrors_the_reported_state_without_asking_the_host() {
-+        let asked = Rc::new(Cell::new(0));
-+        let a = asked.clone();
-+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-+        app.run("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
-+        app.services.window_fullscreen =
-+            Some(WindowFullscreen { is_active: Box::new(|| false), request: Box::new(move |_| a.set(a.get() + 1)) });
-+        let ctx = egui::Context::default();
-+        assert_eq!(app.ui.view.screen_mode, "standard");
-+        // The system left full screen by itself: Screen Mode follows, and nothing is requested.
-+        adopt(&mut app, &ctx, true);
-+        assert_eq!(app.ui.view.screen_mode, "fullScreen");
-+        adopt(&mut app, &ctx, false);
-+        assert_eq!(app.ui.view.screen_mode, "standard");
-+        assert_eq!(asked.get(), 0);
-+    }
-+}
+-#[cfg(all(test, not(target_arch = "wasm32")))]
++#[cfg(all(test, not(target_arch = "wasm32"), feature = "self-update"))]
+ mod profile_tests {
+     use super::*;
+     use crate::os_window::LaunchIdentity;

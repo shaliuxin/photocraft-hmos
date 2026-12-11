@@ -1,11 +1,11 @@
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas.rs b/upstream/photocraft/crates/ui-egui/src/canvas.rs
-index 91faeb74d49c5600224bbab741e8de75b688a6ad..e9021d35a85262edcf91f54aa26aa8ab3cc1e357 100644
+index 933fdcacde9c034b47eb302ce97f9f2639fc6a4b..32e03818aff5283df26dfad9942ec0f633b2b2e5 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas.rs
-@@ -13,6 +13,10 @@ use crate::PhotocraftApp;
- use crate::state::{Tool, View};
+@@ -23,6 +23,10 @@ use serde_json::json;
+ #[cfg(test)]
+ use crate::state::Tool;
  
- pub(super) mod ants;
 +/// Prefix of the texture names the canvas itself loads into egui's manager (the host skips
 +/// these when sweeping textures, e.g. to free the 2in1 window snapshots it owns).
 +pub const DISPLAY_TEXTURE_PREFIX: &str = "photocraft-display:";
@@ -13,173 +13,38 @@ index 91faeb74d49c5600224bbab741e8de75b688a6ad..e9021d35a85262edcf91f54aa26aa8ab
  pub mod artboard_ui;
  pub(crate) mod background_redraw;
  pub(crate) mod cam_preview;
-diff --git a/upstream/photocraft/crates/ui-egui/src/file_open.rs b/upstream/photocraft/crates/ui-egui/src/file_open.rs
-index a4f89c416ba0f80d90096d2d4f2d2d75f5f4d6e9..464369f6b72093d0482c0e75e63908ea28d0cfda 100644
---- a/upstream/photocraft/crates/ui-egui/src/file_open.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/file_open.rs
-@@ -441,7 +441,7 @@ impl PhotocraftApp {
-     }
- 
-     /// Where a drop at `at` lands. Over a window or dialog it's neither the canvas nor the tabs.
--    pub(crate) fn drop_target(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTarget {
-+    pub fn drop_target(&self, ctx: &egui::Context, at: Option<egui::Pos2>) -> DropTarget {
-         let uncovered = at.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
-         target_at(at, uncovered, self.tab_strip.as_ref(), self.drop_canvas_rect, self.session.active().is_some())
-     }
-diff --git a/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs b/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs
-index 43e221450437ff5e8958d89cd2c33d5c2172d5a3..fce2c427b728ecccd30189cb5de116a0a87f11b8 100644
---- a/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/menus/invoke.rs
-@@ -794,6 +794,14 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str)
-             crate::prefs_ui::cycle_appearance(app, ctx);
-             Some(Ok(Value::Null))
-         }
-+        crate::window_fullscreen::COMMAND => {
-+            // The host drives the window: ask it, and report what was asked for.
-+            if crate::window_fullscreen::available(app) {
-+                Some(Ok(json!({"fullScreen": crate::window_fullscreen::toggle(app)})))
-+            } else {
-+                Some(Err("this window has no host full screen".into()))
-+            }
-+        }
-         "view.darkenInterface" | "view.lightenInterface" => {
-             Some(crate::prefs_ui::step_brightness(app, ctx, id == "view.lightenInterface").map(|()| json!({"theme": app.ui.theme.id()})))
-         }
-diff --git a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/dispatch.rs b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/dispatch.rs
-index aef68d2dd6a28f09fe63e47d82eba836e0991eb8..33e19d2adcb6fb566ba9e264989f2a7cca63cdd7 100644
---- a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/dispatch.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/dispatch.rs
-@@ -366,6 +366,13 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Res
-         o.screen_mode = next.to_string();
-         // Tab's view of the chrome (#6760) lasts only while in Full Screen Mode.
-         app.ui.panels.full_screen_chrome = false;
-+        // A shell that owns its own window (HarmonyOS' ArkUI window) hears the request itself;
-+        // the viewport commands below only reach a window eframe drives.
-+        if let Some(host) = app.services.window_fullscreen.as_ref() {
-+            let want = next != "standard";
-+            (host.request)(want);
-+            return Ok(json!({"screenMode": next, "fullScreen": want}));
-+        }
-         // Both full-screen modes take the whole display; the menu bar stays in the first.
-         let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
-         let was_maximized = ctx.data(|d| d.get_temp::<bool>(was_maximized_id())).unwrap_or(false);
 diff --git a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
-index 3c3e821caece3e8b1c235aa0d85cc0a6d22da34b..5c36b094e3d35fadebf1dc48839ac5fb0de9cb0c 100644
+index f2df57918759ca945c4bd1d275491248557321c5..bc43616ca5d4c7787bc62784a004feb4bdfdeafe 100644
 --- a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
-@@ -151,6 +151,34 @@ fn show_snap_extras_and_screen_modes_are_state() {
-     assert_eq!(v["view"]["show"]["layer_edges"], true);
- }
- 
-+/// A shell that owns its own window asks its host for full screen: the viewport commands a
-+/// desktop window would receive never reach it.
-+#[test]
-+fn screen_mode_asks_a_host_window_instead_of_the_viewport() {
-+    use std::cell::{Cell, RefCell};
-+    use std::rc::Rc;
-+    let (mut app, ctx) = app_with(1);
-+    let state = Rc::new(Cell::new(false));
-+    let asked = Rc::new(RefCell::new(Vec::new()));
-+    let (s, a) = (state.clone(), asked.clone());
-+    app.services.window_fullscreen = Some(crate::window_fullscreen::WindowFullscreen {
-+        is_active: Box::new(move || s.get()),
-+        request: Box::new(move |on| a.borrow_mut().push(on)),
-+    });
-+    let r = menu(&mut app, &ctx, "view.screenMode.fullScreen", json!({})).unwrap();
-+    assert_eq!((r["screenMode"].clone(), r["fullScreen"].clone()), (json!("fullScreen"), json!(true)));
-+    assert_eq!(app.ui.view.screen_mode, "fullScreen");
-+    // Leaving Full Screen Mode asks for the standard window back.
-+    state.set(true);
-+    menu(&mut app, &ctx, "view.screenMode.standard", json!({})).unwrap();
-+    assert_eq!(*asked.borrow(), vec![true, false]);
-+    // The control id asks the host too, so a host or automation can toggle without the menu.
-+    state.set(false);
-+    let r = menu(&mut app, &ctx, crate::window_fullscreen::COMMAND, json!({})).unwrap();
-+    assert_eq!(r["fullScreen"], json!(true));
-+    assert_eq!(*asked.borrow(), vec![true, false, true]);
-+}
-+
- #[test]
- fn full_screen_and_maximized_never_overlap_on_windows() {
-     use egui::ViewportCommand::{Fullscreen, Maximized};
-diff --git a/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs b/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs
-index 7da215f3940e36ed98a6b18db7e0d9e7487c458e..7302efe0feea5b0d9e2c3ba557279d214ca9df3e 100644
---- a/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/panels/title_bar.rs
-@@ -13,6 +13,10 @@ pub fn title_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-     let system = system_title_bar(app);
-     // The caption buttons' room at each end (`titlebar`); a side with buttons has no margin.
-     let (caption_left, caption_right) = crate::titlebar::reserved(app, ui.ctx());
-+    // A host that owns the window (HarmonyOS) draws its own caption buttons over this bar and
-+    // reports their extent through `host_titlebar`; reserve the same room the app-drawn buttons
-+    // would take, so the far-end controls never slide underneath them.
-+    let caption_right = caption_right.max(app.host_titlebar.x);
-     let left = if cfg!(target_os = "macos") && app.integrated_titlebar {
-         78
-     } else if caption_left > 0.0 {
-diff --git a/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs b/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs
-index 05dbbca1f15031719cf762616603695c44e020f8..06a53004078257bf47797d5643957f4cebb2ba44 100644
---- a/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/panels/titlebar/tests.rs
-@@ -238,6 +238,33 @@ fn caption_buttons_take_the_right_end_and_nothing_overlaps_them() {
-     }
- }
- 
-+/// A host that owns the window (HarmonyOS) draws its own caption buttons over this bar and
-+/// reports their extent through `host_titlebar`: the far-end controls must keep clear of that
-+/// rect, the same way the app-drawn caption buttons reserve their end.
-+#[test]
-+fn host_caption_buttons_reserve_the_right_end_of_the_bar() {
-+    for width in [760.0, 1100.0] {
-+        let mut w = Win::new(width);
-+        w.app.custom_titlebar = false;
-+        w.app.host_titlebar = egui::vec2(120.0, 38.0);
-+        w.frame(vec![]);
-+        w.frame(vec![]);
-+        let widgets = w.bar_widgets();
-+        assert!(widgets.len() >= 10, "menus, search, theme, workspace: {widgets:?}");
-+        for a in &widgets {
-+            assert!(a.right() <= width - 120.0, "{a:?} runs under the host's caption buttons at {width}");
-+        }
-+    }
-+    // No clearance reported: the bar keeps its normal margin instead of an empty right end.
-+    let mut w = Win::new(1100.0);
-+    w.app.custom_titlebar = false;
-+    w.frame(vec![]);
-+    w.frame(vec![]);
-+    for a in w.bar_widgets() {
-+        assert!(a.right() <= 1100.0 - 10.0, "{a:?} runs into the bar's own margin");
-+    }
-+}
-+
- #[test]
- fn the_title_bar_promotes_no_community_chat() {
-     // Issue #1726: only the always-visible title-bar button is removed. The start-screen
+@@ -91,8 +91,8 @@ fn names_in(dir: &std::path::Path) -> Vec<String> {
+ fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
+     let mut output = ctx.run_ui(Default::default(), |ui| {
+         let mut frame = eframe::Frame::_new_kittest();
+-        app.logic_frame(ui.ctx(), &mut frame);
+-        app.ui_frame(ui, &mut frame);
++        app.logic_frame(ui.ctx(), Some(&mut frame));
++        app.ui_frame(ui, Some(&mut frame));
+     });
+     // No renderer takes the frame's texture uploads.
+     output.textures_delta.clear();
 diff --git a/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs b/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs
-index 69bb92614208c413f3ef1d024dde1d49880bc316..02fab8cb050cfb1a03958358b49f8a57a1d440d7 100644
+index a51de3739de05bf4b815be8ef697fa564bce14ef..b1a936f1db992f2bb55c0581e29e2f6765bd60aa 100644
 --- a/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs
-@@ -46,6 +46,10 @@ pub(super) fn selected_theme(interface: &prefs::Interface, system: Option<egui::
-             LightTheme::Adwaita => ThemeKind::Adwaita,
-             LightTheme::BreezeLight => ThemeKind::BreezeLight,
-             LightTheme::SoftLight => ThemeKind::SoftLight,
-+            // The ArkUI themes take their own ThemeKind once the theme layer is ported
-+            // (fork theme.rs: colour sets matching the system's); until then they fall
-+            // back to the closest built-in look.
-+            LightTheme::ArkuiLight | LightTheme::ArkuiProLight => ThemeKind::ProLight,
-         }
-     } else {
-         match interface.dark_theme {
-@@ -56,6 +60,7 @@ pub(super) fn selected_theme(interface: &prefs::Interface, system: Option<egui::
-             DarkTheme::AdwaitaDark => ThemeKind::AdwaitaDark,
-             DarkTheme::BreezeDark => ThemeKind::BreezeDark,
-             DarkTheme::SoftDark => ThemeKind::SoftDark,
-+            DarkTheme::ArkuiDark | DarkTheme::ArkuiProDark => ThemeKind::Pro,
-         }
-     }
+@@ -40,6 +40,10 @@ fn selected_slot(interface: &prefs::Interface, system: Option<egui::Theme>) -> (
+         AppearanceMode::Dark => false,
+         AppearanceMode::Auto => system == Some(egui::Theme::Light),
+     };
++    // The prefs hold theme ids as strings since the 0.24 theme rewrite, so both slots are
++    // read straight through; `ThemeId::parse` in `selected_theme` resolves them (unknown
++    // ids fall back to the suite default). The old host's Arkui enum variants are gone with
++    // this scheme -- a HarmonyOS shell just points its slots at built-in ids.
+     (if light { &interface.light_theme } else { &interface.dark_theme }, !light)
  }
+ 
 diff --git a/upstream/photocraft/crates/ui-egui/src/services.rs b/upstream/photocraft/crates/ui-egui/src/services.rs
-index 6e28f0093886c839ec615d0f40356c9d72d7d528..12af37e6c7629f7a277d5048329837862418ea45 100644
+index f37b5548d40d88d2bbc1d40274c6e0b3eee12ddf..4f422632fae52af686b8e806f05396b558a43ad7 100644
 --- a/upstream/photocraft/crates/ui-egui/src/services.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/services.rs
 @@ -283,6 +283,19 @@ pub(crate) fn plain_raster(doc: &Document) -> Option<&photocraft_doc::Layer> {
@@ -201,13 +66,19 @@ index 6e28f0093886c839ec615d0f40356c9d72d7d528..12af37e6c7629f7a277d504832983786
 +
  pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
  
- /// What a file on disk looked like when a document last read or wrote it: File › Save asks
-@@ -499,6 +512,38 @@ pub struct Services {
-     pub open_external_svg: Option<OpenExternalSvgFn>,
-     /// User-initiated desktop/browser pixel sampling.
-     pub screen_pick: Option<screen_picker::Service>,
-+    /// Optional host full screen (HarmonyOS system bars); `None` elsewhere (window_fullscreen).
-+    pub window_fullscreen: Option<crate::window_fullscreen::WindowFullscreen>,
+ /// Move the file at a path to the system's trash, where the user can put it back; an error leaves
+@@ -499,6 +512,7 @@ pub type WindowFrameFn = Box<dyn FnMut()>;
+ 
+ /// Corrects the window state eframe has just put in its storage, given whether the window was maximized in Standard
+ /// Screen Mode. Called on each of eframe's saves.
++#[cfg(feature = "eframe-host")]
+ pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
+ 
+ /// Whether the physical primary mouse button is down now, read from the OS. A move of a floating document window by
+@@ -537,6 +551,36 @@ pub struct Services {
+     /// The opened settings store and what opening it reported; `None` in the web build.
+     #[cfg(not(target_arch = "wasm32"))]
+     pub settings: Option<(craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport)>,
 +    /// File › Open / Open As: document picker. On HarmonyOS this shows the files-vs-gallery
 +    /// source chooser before the system picker.
 +    pub pick_open: Option<PickOpenFn>,
@@ -241,20 +112,11 @@ index 6e28f0093886c839ec615d0f40356c9d72d7d528..12af37e6c7629f7a277d504832983786
      /// Decode a file's bytes into a document (PSD, PNG, JPEG, …).
      pub import: Option<ImportFn>,
      /// Encode a document for a file name (format chosen by extension).
-diff --git a/upstream/photocraft/crates/ui-egui/src/theme.rs b/upstream/photocraft/crates/ui-egui/src/theme.rs
-index 2c08f63faae4408ba53d5f9abaaf12bc192fdecf..0cfcaa6dc100378e2323a234b5422b1717edcc3e 100644
---- a/upstream/photocraft/crates/ui-egui/src/theme.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/theme.rs
-@@ -130,6 +130,12 @@ impl ThemeKind {
-     pub fn is_light(self) -> bool {
-         !self.is_dark()
-     }
-+    /// `#RRGGBB` of the window chrome (title bar and status bar). A host uses it to colour the
-+    /// system status bar and navigation indicator so they meet the app edge.
-+    pub fn chrome_css(self) -> String {
-+        let c = Tokens::for_kind(self).chrome;
-+        format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
-+    }
-     pub fn next(self) -> Self {
-         let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
-         Self::ALL[(i + 1) % Self::ALL.len()]
+@@ -667,6 +711,7 @@ pub struct Services {
+     pub window_frame: Option<WindowFrameFn>,
+     /// Keeps full screen out of the saved window state, so every launch opens in Standard Screen Mode's window
+     /// (desktop, #19901). `None` where eframe saves no window.
++    #[cfg(feature = "eframe-host")]
+     pub save_window: Option<SaveWindowFn>,
+     /// Physical right mouse button or pen barrel button currently down.
+     pub right_button_down: Option<RightButtonDownFn>,

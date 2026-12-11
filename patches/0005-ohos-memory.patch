@@ -1,20 +1,21 @@
 diff --git a/upstream/photocraft/crates/raster/src/memory/system.rs b/upstream/photocraft/crates/raster/src/memory/system.rs
-index 998720b8b523180530699a0b96567c97262094e4..1492c6db0a944ea913761144aa7cd440f9b08257 100644
+index 7b4151f0a4fa0d05c7813e2082589b600190ddea..a878fcdd6595a45faf341ed5f1e710116c651ae3 100644
 --- a/upstream/photocraft/crates/raster/src/memory/system.rs
 +++ b/upstream/photocraft/crates/raster/src/memory/system.rs
-@@ -5,6 +5,11 @@
+@@ -5,6 +5,12 @@
  //! - Linux: `/proc/meminfo` `MemAvailable`, capped by the process's memory cgroup (v2
  //!   `memory.max`/`memory.high` and v1 `memory.limit_in_bytes`/`memsw`, with every visible
- //!   ancestor); a cgroup that exists but cannot be read fails closed.
+ //!   ancestor); a cgroup that exists but cannot be read leaves the host figure, flagged.
 +//! - OpenHarmony (`*-linux-ohos`): `/proc/meminfo` `MemAvailable`, capped by a conservative
 +//!   per-app ceiling. OHOS mounts its cgroup v1 controllers at `/dev/memcg` and friends with
 +//!   no controller name in `mountinfo`, and hides them from an app sandbox, so the generic
-+//!   Linux walk reports an unreadable constraint and fails closed with `Some(0)` available.
-+//!   That made every ordinary photo fail as "not enough memory to open this image".
++//!   Linux walk reports an unreadable constraint; the OHOS provider below reads
++//!   `/proc/meminfo` directly instead. That used to fail closed with `Some(0)` available,
++//!   which made every ordinary photo fail as "not enough memory to open this image".
  //! - Windows: `GlobalMemoryStatusEx` available physical memory and commit headroom.
  //! - macOS: the reclaimable pool from the VM counters (free, file-backed, purgeable).
  //! - Elsewhere (including the web): unknown.
-@@ -34,7 +39,11 @@ impl SystemMemory {
+@@ -35,7 +41,11 @@ impl SystemMemory {
  
  /// Measures [`SystemMemory`] from the platform provider.
  pub fn current() -> SystemMemory {
@@ -27,7 +28,7 @@ index 998720b8b523180530699a0b96567c97262094e4..1492c6db0a944ea913761144aa7cd440
      {
          linux::snapshot()
      }
-@@ -54,10 +63,15 @@ pub fn current() -> SystemMemory {
+@@ -55,10 +65,15 @@ pub fn current() -> SystemMemory {
  
  /// Bytes this process can still use without running out, counting free swap, or `None` where
  /// that isn't known. On Linux: [`current`]'s available RAM plus free swap (both capped by the
@@ -46,7 +47,7 @@ index 998720b8b523180530699a0b96567c97262094e4..1492c6db0a944ea913761144aa7cd440
      {
          linux::available()
      }
-@@ -67,7 +81,50 @@ pub fn available_with_swap() -> Option<u64> {
+@@ -68,10 +83,89 @@ pub fn available_with_swap() -> Option<u64> {
      }
  }
  
@@ -91,16 +92,56 @@ index 998720b8b523180530699a0b96567c97262094e4..1492c6db0a944ea913761144aa7cd440
 +    kb.checked_mul(1024)
 +}
 +
++#[cfg(target_env = "ohos")]
++use std::path::Path;
++
++/// Whether the mount holding the absolute `path` in `mountinfo` is memory-backed (`tmpfs`,
++/// `ramfs`), with the same "deepest mount point containing it, last listed wins" rule as the
++/// Linux implementation below. OHOS keeps the generic cgroup walk out of its builds (see the
++/// module gate under this function), but engine-core's scratch-directory probe still asks this
++/// one question, and `/proc/self/mountinfo` is a real Linux mount table on OHOS — so the probe
++/// gets a self-contained answer here instead of pulling the dead cgroup machinery in.
++#[cfg(target_env = "ohos")]
++pub fn memory_backed_in(mountinfo: &str, path: &Path) -> bool {
++    let mut best: Option<(usize, String)> = None;
++    for line in mountinfo.lines() {
++        // "ID parent maj:min root mountpoint optional-fields - fstype source superopts"
++        let Some((head, tail)) = line.split_once(" - ") else { continue };
++        let mut fields = head.split(' ');
++        let _id = fields.next();
++        let _parent = fields.next();
++        let _dev = fields.next();
++        let _root = fields.next();
++        let Some(mount_point) = fields.next() else { continue };
++        let mount = Path::new(mount_point);
++        if !path.starts_with(mount) {
++            continue;
++        }
++        let fstype = tail.split(' ').next().unwrap_or("").to_string();
++        let depth = mount.components().count();
++        if best.as_ref().map_or(true, |(d, _)| depth >= *d) {
++            best = Some((depth, fstype));
++        }
++    }
++    matches!(best.map(|(_, f)| f).as_deref(), Some("tmpfs") | Some("ramfs"))
++}
++
 +// OpenHarmony reports target_os="linux" but its cgroup layout is not a Linux cgroup
 +// hierarchy an app can read (see the OHOS provider above). Excluding this module keeps the
 +// generic v1/v2 walk out of OHOS builds entirely: it would otherwise be dead code there.
++// The one symbol OHOS still needs from it (`memory_backed_in`) has an OHOS-native answer
++// above, so the exclusion stays.
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ pub use linux::memory_backed_in;
+ 
+-#[cfg(target_os = "linux")]
 +#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
  pub(super) mod linux {
      use super::SystemMemory;
      use std::path::{Path, PathBuf};
-@@ -1269,4 +1326,27 @@ mod tests {
-         assert_eq!(linux::available_at(&proc, &sys), Some((4 << 30) + (512 << 20)), "legacy helper keeps RAM + swap");
-         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
+@@ -1411,4 +1505,27 @@ mod tests {
+             assert_eq!(limits, linux::CgroupLimits::Unreadable);
+         }
      }
 +
 +    #[test]
