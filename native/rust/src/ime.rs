@@ -238,8 +238,36 @@ impl ImeSync {
             "ime_delete_left" | "ime_delete_right" => {
                 let before = input.kind == "ime_delete_left";
                 let at = if before { state.start } else { state.end };
-                let count = input.count.min(state.text.encode_utf16().count());
-                let chars = if before {
+                // Diagnostic: the clamp below silently zeroes the delete count whenever the
+                // focused field never publishes current_text_value (state.text stays empty),
+                // which is exactly the soft-keyboard Backspace no-op report. Log both ends.
+                crate::bridge::notify(
+                    0,
+                    "ime_debug",
+                    &format!(
+                        "{} count={} text_len={} start={} end={} canvas={}",
+                        input.kind,
+                        input.count,
+                        state.text.encode_utf16().count(),
+                        state.start,
+                        state.end,
+                        self.canvas.is_some()
+                    ),
+                    &[],
+                );
+                // Fields that never publish current_text_value leave state.text empty; the
+                // clamp below would then zero the delete count and the Backspace becomes a
+                // no-op (the soft-keyboard Backspace report). The IME's own count is the
+                // only truth there, so trust it when we have no text to measure against.
+                let text_units = state.text.encode_utf16().count();
+                let count = if text_units == 0 {
+                    input.count
+                } else {
+                    input.count.min(text_units)
+                };
+                let chars = if text_units == 0 {
+                    count
+                } else if before {
                     char_offset(&state.text, at)
                         .saturating_sub(char_offset(&state.text, at.saturating_sub(count)))
                 } else {

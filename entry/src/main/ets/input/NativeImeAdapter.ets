@@ -84,10 +84,17 @@ export class NativeImeAdapter {
     if (this.listening) { return; }
     this.listening = true;
     this.controller.on('insertText', (text: string): void => {
+      console.info(`PhotoCraft IME insertText len=${text.length} active=${this.state.active} attached=${this.attached}`);
       this.send('ime_commit', text); this.preview = '';
     });
-    this.controller.on('deleteLeft', (length: number): void => this.send('ime_delete_left', '', length));
-    this.controller.on('deleteRight', (length: number): void => this.send('ime_delete_right', '', length));
+    this.controller.on('deleteLeft', (length: number): void => {
+      console.info(`PhotoCraft IME deleteLeft length=${length} active=${this.state.active} attached=${this.attached}`);
+      this.send('ime_delete_left', '', length);
+    });
+    this.controller.on('deleteRight', (length: number): void => {
+      console.info(`PhotoCraft IME deleteRight length=${length} active=${this.state.active} attached=${this.attached}`);
+      this.send('ime_delete_right', '', length);
+    });
     this.controller.on('sendFunctionKey', (_key: inputMethod.FunctionKey): void => this.send('ime_key'));
     this.controller.on('moveCursor', (direction: inputMethod.Direction): void => this.send('ime_key', '', 0, direction));
     this.controller.on('selectByRange', (range: inputMethod.Range): void => {
@@ -101,6 +108,7 @@ export class NativeImeAdapter {
     });
     this.controller.on('getTextIndexAtCursor', (): number => this.state.end);
     this.controller.on('setPreviewText', (text: string, range: inputMethod.Range): void => {
+      console.info(`PhotoCraft IME preedit len=${text.length} range=${range.start}-${range.end}`);
       if (this.preview.length === 0 && range.start >= 0 && range.end >= 0) {
         this.send('ime_select', '', 0, 0, range.start, range.end);
       }
@@ -142,7 +150,9 @@ export class NativeImeAdapter {
     // 此时清掉本地绑定态让下一轮 reconcile 重新 attach。
     this.host.focusAnchor();
     try {
-      await this.controller.showTextInput();
+      // 总纲 §68：PC 窗口模式/外接键盘态下 attach(true) 可能只出现悬浮工具栏，
+      // TOUCH 理由强制展开完整软键盘面板（对齐 solidcraft 已验证行为）。
+      await this.controller.showTextInput(inputMethod.RequestKeyboardReason.TOUCH);
     } catch (error) {
       this.fail('show', error as Object);
       if ((error as BusinessError).code === 12800009) {
