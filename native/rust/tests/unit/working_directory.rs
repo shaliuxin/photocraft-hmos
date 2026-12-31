@@ -27,8 +27,11 @@ fn child_working_directory() {
         return;
     };
     let work = initialize(&root).unwrap();
+    // `env::current_dir()` omits the `\\?\` verbatim prefix that
+    // `fs::canonicalize` adds on Windows, so compare canonicalised forms on
+    // both sides; on Unix both sides are already equal.
     assert_eq!(
-        work,
+        std::fs::canonicalize(&work).unwrap(),
         std::fs::canonicalize(Path::new(&root).join("work")).unwrap()
     );
     std::fs::write("relative.txt", b"script output").unwrap();

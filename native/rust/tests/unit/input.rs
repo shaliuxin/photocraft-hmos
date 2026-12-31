@@ -51,6 +51,10 @@ fn promote_pending(
 fn native_two_finger_navigation_changes_the_view_without_editing_document() {
     use photocraft_ui_egui::{PhotocraftApp, Services, state::Tool};
     let ctx = egui::Context::default();
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", serde_json::json!({"width":256,"height":256}))
         .unwrap();
@@ -115,6 +119,10 @@ fn native_two_finger_navigation_changes_the_view_without_editing_document() {
 fn native_navigation_rejects_sidebar_and_preferences_origins() {
     use photocraft_ui_egui::{PhotocraftApp, Services};
     let ctx = egui::Context::default();
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", serde_json::json!({"width":256,"height":256}))
         .unwrap();
@@ -147,11 +155,42 @@ fn native_navigation_rejects_sidebar_and_preferences_origins() {
             }
         }
         let p = if preferences {
-            let rects = ctx
-                .data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new("pc-dialog-rects")))
-                .unwrap();
-            assert!(!rects.is_empty());
-            rects[0].center()
+            // The `pc-dialog-rects` temp this test used to read was removed upstream in v0.24.3
+            // (1538f9f39) with the move to the framework DialogHost. The control channel's
+            // `ui.inspect` is the automation-visible proof the dialog is open: `dialogs` lists
+            // the open dialogs with `key`/`id`. Its `rects` map never carries a hosted dialog's
+            // rect though — a dialog's container widgets register under derived ids (salted with
+            // a host-internal TypeId) that the reported dialog id never matches, so the map only
+            // ever holds the canvas. The gesture origin therefore comes from the public egui
+            // geometry instead: while the modal is open the canvas layer stops allowing
+            // interaction, and the largest interactive rect of the last pass is the dialog frame
+            // (1030x660 here, strictly ahead of the next-largest widget).
+            let (req, _rx) = photocraft_ui_egui::ControlRequest::new(
+                "ui.inspect",
+                serde_json::json!({}),
+            );
+            let inspect = match photocraft_ui_egui::control::handle(&mut app, &ctx, &req) {
+                photocraft_ui_egui::control::Reply::Done(value) => value,
+                _ => panic!("ui.inspect answers at once"),
+            };
+            let dialogs = inspect["result"]["dialogs"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                dialogs
+                    .iter()
+                    .any(|dialog| dialog["key"] == serde_json::json!("preferences")),
+                "the Preferences dialog must be open: {dialogs:?}"
+            );
+            let frame = ctx
+                .interactive_rects_last_pass()
+                .into_iter()
+                .max_by(|a, b| {
+                    (a.width() * a.height()).total_cmp(&(b.width() * b.height()))
+                })
+                .expect("the open Preferences dialog contributes an interactive rect");
+            frame.center()
         } else {
             egui::pos2(1180., 400.)
         };
@@ -1253,6 +1292,10 @@ fn hover_leave_preserves_keyboard_modifiers_and_blur_hides_preview() {
 fn rendered_brush_outline_hides_on_lift_or_leave_and_returns_on_next_hover_or_mouse() {
     use photocraft_ui_egui::{PhotocraftApp, Services, state::Tool};
     let ctx = egui::Context::default();
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", serde_json::json!({"width": 256, "height": 256}))
         .unwrap();
@@ -1519,6 +1562,10 @@ fn mouse_echo_after_single_finger_lift_cannot_reclassify_the_tap() {
 fn blocked_finger_with_interleaved_axis_never_edits_the_document() {
     use photocraft_ui_egui::{PhotocraftApp, Services, state::Tool};
     let ctx = egui::Context::default();
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", serde_json::json!({"width":256,"height":256}))
         .unwrap();
@@ -1670,6 +1717,10 @@ fn native_staggered_pinch_aborts_provisional_ink_and_commits_owned_ink() {
     use photocraft_ui_egui::{PhotocraftApp, Services, state::Tool};
     for owned in [false, true] {
         let ctx = egui::Context::default();
+        // The runtime must be installed on the context the frame renders on: its command registry
+        // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+        // lib.rs before its first frame.
+        PhotocraftApp::setup_context(&ctx, Default::default());
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
         app.run("file.new", serde_json::json!({"width": 256, "height": 256}))
             .unwrap();
@@ -1790,8 +1841,18 @@ fn native_free_transform_single_contact_stays_still() {
                 for displacement in [egui::Vec2::ZERO, egui::vec2(3., 0.), egui::vec2(20., 15.)] {
                     let moved = displacement != egui::Vec2::ZERO;
                     let ctx = egui::Context::default();
-                    let mut app =
-                        PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+                    // The runtime must be installed on the context the frame renders on: its command
+                    // registry answers the dock's app-scope publishes (board.rs debug_assert), as the
+                    // real host does in lib.rs before its first frame.
+                    PhotocraftApp::setup_context(&ctx, Default::default());
+                    // Build the app on the very context the frames render on: `canvas::active_view`
+                    // reads the canvas pass through `app.ctx()`, and `PhotocraftApp::new` would keep
+                    // a private context that no frame here ever runs on (the view would stay None).
+                    let mut app = PhotocraftApp::with_context(
+                        ctx.clone(),
+                        photocraft_engine::Session::new(),
+                        Services::default(),
+                    );
                     app.run("file.new", serde_json::json!({"width":256,"height":256}))
                         .unwrap();
                     app.run("layer.new.layer", serde_json::json!({})).unwrap();

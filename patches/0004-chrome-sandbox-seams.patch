@@ -1,5 +1,5 @@
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas.rs b/upstream/photocraft/crates/ui-egui/src/canvas.rs
-index 933fdcacde9c034b47eb302ce97f9f2639fc6a4b..32e03818aff5283df26dfad9942ec0f633b2b2e5 100644
+index 5b757533e9eabb2b6a86d10602d32730c1b5c12a..43634d052485606737e9b72367ca06a68a4978aa 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas.rs
 @@ -23,6 +23,10 @@ use serde_json::json;
@@ -14,10 +14,10 @@ index 933fdcacde9c034b47eb302ce97f9f2639fc6a4b..32e03818aff5283df26dfad9942ec0f6
  pub(crate) mod background_redraw;
  pub(crate) mod cam_preview;
 diff --git a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
-index f2df57918759ca945c4bd1d275491248557321c5..bc43616ca5d4c7787bc62784a004feb4bdfdeafe 100644
+index acda34c5a42178585f02aaa930749db5d924ef55..ec7da3d66928e991aff7cf620f4f17ebb6bb8700 100644
 --- a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/tests.rs
-@@ -91,8 +91,8 @@ fn names_in(dir: &std::path::Path) -> Vec<String> {
+@@ -92,8 +92,8 @@ fn names_in(dir: &std::path::Path) -> Vec<String> {
  fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
      let mut output = ctx.run_ui(Default::default(), |ui| {
          let mut frame = eframe::Frame::_new_kittest();
@@ -29,10 +29,10 @@ index f2df57918759ca945c4bd1d275491248557321c5..bc43616ca5d4c7787bc62784a004feb4
      // No renderer takes the frame's texture uploads.
      output.textures_delta.clear();
 diff --git a/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs b/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs
-index a51de3739de05bf4b815be8ef697fa564bce14ef..b1a936f1db992f2bb55c0581e29e2f6765bd60aa 100644
+index 7e5bff036e7afb1ea13c8ed723133909ec04b768..40e41f714a46d314fc74e36d9759398154b24968 100644
 --- a/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/prefs/prefs_ui/appearance.rs
-@@ -40,6 +40,10 @@ fn selected_slot(interface: &prefs::Interface, system: Option<egui::Theme>) -> (
+@@ -69,6 +69,10 @@ fn selected_slot(interface: &prefs::Interface, system: Option<egui::Theme>) -> (
          AppearanceMode::Dark => false,
          AppearanceMode::Auto => system == Some(egui::Theme::Light),
      };
@@ -44,10 +44,10 @@ index a51de3739de05bf4b815be8ef697fa564bce14ef..b1a936f1db992f2bb55c0581e29e2f67
  }
  
 diff --git a/upstream/photocraft/crates/ui-egui/src/services.rs b/upstream/photocraft/crates/ui-egui/src/services.rs
-index f37b5548d40d88d2bbc1d40274c6e0b3eee12ddf..4f422632fae52af686b8e806f05396b558a43ad7 100644
+index b1def5be9bf2a06ff61e7f76e3091c3f5753701d..57ee8a338cf698db4f5093801dce0fb47fbf08f0 100644
 --- a/upstream/photocraft/crates/ui-egui/src/services.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/services.rs
-@@ -283,6 +283,19 @@ pub(crate) fn plain_raster(doc: &Document) -> Option<&photocraft_doc::Layer> {
+@@ -342,6 +342,19 @@ pub(crate) fn plain_raster(doc: &Document) -> Option<&photocraft_doc::Layer> {
  /// Encode a document: (file bytes, warnings about anything approximated or dropped).
  pub type ExportFn = Box<dyn Fn(&Document, &str, &ExportSettings) -> Result<(Vec<u8>, Vec<String>), String>>;
  
@@ -67,7 +67,7 @@ index f37b5548d40d88d2bbc1d40274c6e0b3eee12ddf..4f422632fae52af686b8e806f05396b5
  pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
  
  /// Move the file at a path to the system's trash, where the user can put it back; an error leaves
-@@ -499,6 +512,7 @@ pub type WindowFrameFn = Box<dyn FnMut()>;
+@@ -597,6 +610,7 @@ pub type WindowFrameFn = Box<dyn FnMut()>;
  
  /// Corrects the window state eframe has just put in its storage, given whether the window was maximized in Standard
  /// Screen Mode. Called on each of eframe's saves.
@@ -75,7 +75,7 @@ index f37b5548d40d88d2bbc1d40274c6e0b3eee12ddf..4f422632fae52af686b8e806f05396b5
  pub type SaveWindowFn = Box<dyn FnMut(&mut dyn eframe::Storage, bool)>;
  
  /// Whether the physical primary mouse button is down now, read from the OS. A move of a floating document window by
-@@ -537,6 +551,36 @@ pub struct Services {
+@@ -641,6 +655,36 @@ pub struct Services {
      /// The opened settings store and what opening it reported; `None` in the web build.
      #[cfg(not(target_arch = "wasm32"))]
      pub settings: Option<(craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport)>,
@@ -112,7 +112,7 @@ index f37b5548d40d88d2bbc1d40274c6e0b3eee12ddf..4f422632fae52af686b8e806f05396b5
      /// Decode a file's bytes into a document (PSD, PNG, JPEG, …).
      pub import: Option<ImportFn>,
      /// Encode a document for a file name (format chosen by extension).
-@@ -667,6 +711,7 @@ pub struct Services {
+@@ -809,6 +853,7 @@ pub struct Services {
      pub window_frame: Option<WindowFrameFn>,
      /// Keeps full screen out of the saved window state, so every launch opens in Standard Screen Mode's window
      /// (desktop, #19901). `None` where eframe saves no window.

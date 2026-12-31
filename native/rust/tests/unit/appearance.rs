@@ -32,6 +32,10 @@ fn auto_appearance_follows_published_system_theme() {
 
     let appearance = Appearance::from_token("light");
     let ctx = egui::Context::default();
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
     let mut app = PhotocraftApp::new(
         photocraft_engine::Session::new(),
         Services::default(),

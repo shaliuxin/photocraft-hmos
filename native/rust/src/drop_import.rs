@@ -1,12 +1,15 @@
 //! Forward authorized in-memory drops to the editor's existing open/place routing.
 //!
-//! 0.24.1 removed the old `open_dropped` / `drop_target` surface. The engine now exposes
-//! `PhotocraftApp::dropped_on_canvas(&mut self, ctx, names) -> Vec<bool>`: it resolves the
-//! drop point through `services.cursor_pos`, routes each file to the active document's canvas
-//! (placing a layer, committing the transform when the transform tool was active) or to "open a
-//! document", and reports per-file whether it was placed. The worker classifies the flags into
-//! the engine's own inboxes: placed files go to `place_inbox` (the engine's queue_drop path),
-//! open targets to `inbox` (the engine's open_bytes path), both drained on the next frame.
+//! 0.24.1 removed the old `open_dropped` / `drop_target` surface. The engine exposes
+//! `PhotocraftApp::dropped_on_canvas(&mut self, ctx, names) -> (Vec<bool>,
+//! Option<CanvasDropTarget>)` (v0.25.0): it resolves the drop point through
+//! `services.cursor_pos`, routes each file to the document the canvas shows (placing a layer,
+//! committing the transform when the transform tool was active) or to "open a document", and
+//! reports per-file whether it was placed plus where a placed drop lands (a plain Canvas target
+//! stays None; a Frame/Artboard target rides along as Some). The worker classifies the flags into
+//! the engine's own inboxes: placed files go to `place_inbox` (the engine's queue_web_places
+//! path wraps a Some target into `DropPlace::At`), open targets to `inbox` (the engine's
+//! open_bytes path), both drained on the next frame.
 use photocraft_ui_egui::PhotocraftApp;
 use std::{
     path::PathBuf,
@@ -113,8 +116,10 @@ pub fn receive(
     let name = name.to_string_lossy().into_owned();
     drop_pos.set(at);
     // The engine decides where each file goes; it drains both inboxes on the next frame.
-    let placed = app.dropped_on_canvas(ctx, &[name.clone()]);
-    let placed = placed.first().copied().unwrap_or(false);
+    // v0.25.0: the call also reports where a placed drop lands (plain Canvas -> None,
+    // Frame/Artboard -> Some); the engine's queue_web_places wraps a Some target itself.
+    let (placed_flags, drop_target) = app.dropped_on_canvas(ctx, &[name.clone()]);
+    let placed = placed_flags.first().copied().unwrap_or(false);
     if placed {
         // A place needs the document the drop belongs to; without an active document the
         // engine itself reports no place, so the inbox stays empty and the drop is dropped.
@@ -123,7 +128,9 @@ pub fn receive(
             (doc_id, app.services.place_inbox.as_ref())
         {
             if let Ok(mut inbox) = inbox.lock() {
-                inbox.push((doc_id, name, data));
+                // v0.25.0: the inbox element is a 4-tuple; the drop target rides along so a
+                // Frame/Artboard drop keeps its destination through the engine's queue.
+                inbox.push((doc_id, name, data, drop_target));
             }
         }
     } else if let Some(inbox) = app.services.inbox.as_ref() {

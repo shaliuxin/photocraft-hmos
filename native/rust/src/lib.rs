@@ -38,7 +38,8 @@ mod input;
 mod recovery;
 #[cfg(any(target_env = "ohos", test))]
 mod startup;
-#[cfg(any(target_env = "ohos", test))]
+// Ungated like `input`: that module imports `crate::stylus` on every target, so a
+// cfg gate here would break the plain host-lib build (`cargo test` on a desktop host).
 mod stylus;
 #[cfg(target_env = "ohos")]
 mod render;
@@ -591,13 +592,14 @@ fn worker(config: Config, rx: mpsc::Receiver<Message>) {
             return;
         }
     };
-    // Floating document windows are native HarmonyOS sub-windows, each with its own surface.
+    // The host's immediate-viewport registry: it asks ArkTS for native sub-windows only while a
+    // context embeds none. The host embeds viewports (the default), so floating document windows
+    // render on the embedded fallback layer and the registry stays idle.
     let registry = std::rc::Rc::new(std::cell::RefCell::new(viewports::Registry::new(
         config.scale,
         app.stylus.feed.clone(),
     )));
     viewports::install(registry.clone());
-    app.native_doc_windows = true;
     let ui_pass_in_progress = std::cell::Cell::new(false);
     let mut active = true;
     let mut visible = false;

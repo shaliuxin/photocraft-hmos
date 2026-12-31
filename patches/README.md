@@ -1,15 +1,15 @@
 # 上游补丁系列
 
-`upstream/photocraft/` 里的树是 **纯净上游 v0.24.6 + 这里按序号应用的 4 个补丁**（2026-12-11 重生成到 0.24.6 基线；原 `0003-host-fonts` 已移除、编号保留空洞，见文末「补丁系列重生成到 v0.24.6 基线」节）。补丁只放「上游必须知道的那点事」，鸿蒙自己的代码在 `native/rust/`（适配层）和 `entry/`（ArkTS 侧），不进补丁。
+`upstream/photocraft/` 里的树是 **纯净上游 v0.25.0 + 这里按序号应用的 4 个补丁**（2027-01-01 重生成到 0.25.0 基线；原 `0003-host-fonts` 已移除、编号保留空洞，见文末「补丁系列重生成到 v0.24.6 基线」节）。补丁只放「上游必须知道的那点事」，鸿蒙自己的代码在 `native/rust/`（适配层）和 `entry/`（ArkTS 侧），不进补丁。
 
 | 文件 | 内容 | 规模 |
 |---|---|---|
-| `0001-host-frame.patch` | 宿主扩展点：`eframe` 可选、`host_input`/`host_logic`/`host_ui`/`host_exit`、`file_dialog::ParentFrame`、`self-update` 特性、直接依赖 `egui-wgpu`/`wgpu`；携带宿主**新文件** `app/host.rs`（非 eframe 的壳——ArkUI/XComponent——直接驱动 input/logic/ui 三段，`host_input` 对齐 `framework_before_input_with_repeat`）；把 `canvas/gpu_canvas/compositor_build.rs` 的 `eframe::wgpu::*` 改成直接 `wgpu::*`（无 eframe 的宿主构建才编得过）；4 个测试文件的 `logic_frame`/`ui_frame` 签名机械适配（`&mut frame` → `Some(&mut frame)`）；`app.rs` 的 eframe impl 继续委托 `host_input`，退出流程继续委托 `host_exit()`；**v0.22.0 起 `updates_ui.rs` 的整份自更新逻辑统一套上 `feature = "self-update"`**（上游新增 `requested`/`last_update`/`check_now` 后，裸 `not(wasm32)` 门控会让 `craft_update` 泄漏进 `default-features = false` 的宿主构建） | 210 增 / 69 删 / 18 文件 |
-| `0002-engine-hooks.patch` | 引擎钩子：`installed_profiles::set_app_profile_dir`、`format::atomic::set_host_writer`、`text::cjk::set_ui_locale`、`i18n::set_host_locale`、`prefs/validate.rs` 的 OHOS 门控；另修 CJK 测试断言 `tests/it/system_locale.rs`（中文菜单标签）。旧版这里的 ArkUI 主题枚举、`crop_overlay_icons.rs` 断言修复与手写笔偏好说明随上游收敛/文件移除不再入补丁（见文末重生成节） | 162 增 / 11 删 / 7 文件 |
+| `0001-host-frame.patch` | 宿主扩展点：`eframe` 可选、`host_input`/`host_logic`/`host_ui`/`host_exit`、`file_dialog::ParentFrame`、`self-update` 特性、直接依赖 `egui-wgpu`/`wgpu`；携带宿主**新文件** `app/host.rs`（非 eframe 的壳——ArkUI/XComponent——直接驱动 input/logic/ui 三段，`host_input` 对齐 `framework_before_input_with_repeat`）；把 `canvas/gpu_canvas/compositor_build.rs` 的 `eframe::wgpu::*` 改成直接 `wgpu::*`（无 eframe 的宿主构建才编得过）；4 个测试文件的 `logic_frame`/`ui_frame` 签名机械适配（`&mut frame` → `Some(&mut frame)`）；`app.rs` 的 eframe impl 继续委托 `host_input`，退出流程继续委托 `host_exit()`；**v0.22.0 起 `updates_ui.rs` 的整份自更新逻辑统一套上 `feature = "self-update"`**（上游新增 `requested`/`last_update`/`check_now` 后，裸 `not(wasm32)` 门控会让 `craft_update` 泄漏进 `default-features = false` 的宿主构建） | 557 增 / 80 删 / 22 文件 |
+| `0002-engine-hooks.patch` | 引擎钩子：`installed_profiles::set_app_profile_dir`、`format::atomic::set_host_writer`、`text::cjk::set_ui_locale`、`i18n::set_host_locale`、`prefs/validate.rs` 的 OHOS 门控；另修 CJK 测试断言 `tests/it/system_locale.rs`（中文菜单标签）。旧版这里的 ArkUI 主题枚举、`crop_overlay_icons.rs` 断言修复与手写笔偏好说明随上游收敛/文件移除不再入补丁（见文末重生成节） | 145 增 / 10 删 / 6 文件 |
 | `0004-chrome-sandbox-seams.patch` | 沙箱与外观：`Services` 的 `pick_open`/`pick_import`/`pick_save`/`pick_folder`/`sandbox_dir`/`documents_dir`/`path_pickers_only`/`always_pick_save`/`default_save`。旧版这里的 `ask_file` 同步直答、`window_fullscreen`、`host_titlebar`、`native_doc_windows`、`ThemeKind::chrome_css` 已迁往 `native/rust/` 适配层（`fullscreen.rs`/`chrome.rs`/`appearance.rs`/`file_open.rs` 等）或随上游收敛，不再入 vendor 树补丁 | 55 增 / 2 删 / 4 文件 |
-| `0005-ohos-memory.patch` | **OHOS 可用内存探测（2026-11-11 真机修复）**：`raster/src/memory/system.rs` 在 `target_env = "ohos"` 下改走 `/proc/meminfo` 的 `MemAvailable`（保守上限 2 GiB、swap 记 0、`constraint_unreadable = false`），并把通用 Linux cgroup v1/v2 模块从 OHOS 构建中排除。OHOS 把 memory 控制器挂在 `/dev/memcg`、mountinfo 不带控制器名且应用沙箱不可读，通用探测器会 fail-closed 返回 `Some(0)`，使 `io::memory::available()` 为 0、导入预算 soft/hard 都为 0，任何普通照片都报「内存不足」；另加 2 条平台无关单测 | 123 增 / 6 删 / 1 文件 |
+| `0005-ohos-memory.patch` | **OHOS 可用内存探测（2026-11-11 真机修复）**：`raster/src/memory/system.rs` 在 `target_env = "ohos"` 下改走 `/proc/meminfo` 的 `MemAvailable`（保守上限 2 GiB、swap 记 0、`constraint_unreadable = false`），并把通用 Linux cgroup v1/v2 模块从 OHOS 构建中排除。OHOS 把 memory 控制器挂在 `/dev/memcg`、mountinfo 不带控制器名且应用沙箱不可读，通用探测器会 fail-closed 返回 `Some(0)`，使 `io::memory::available()` 为 0、导入预算 soft/hard 都为 0，任何普通照片都报「内存不足」；另加 2 条平台无关单测 | 157 增 / 7 删 / 1 文件 |
 
-合计 550 增 / 88 删，**30 个文件**（4 个补丁）。v0.16 的分叉是 7,620 行 / 114 个文件。
+合计 914 增 / 99 删，**33 个文件**（4 个补丁）。v0.16 的分叉是 7,620 行 / 114 个文件。
 
 **分区规则**：v0.24.6 重生成时把每个文件的完整差异只放进**一个**补丁（按它在旧系列里首次出现的补丁归属），四个补丁合起来正好是「纯净 v0.24.6 → 仓库树」的全量差异（30 个文件），互不重叠。所以补丁的 a 侧 blob 就是纯净 v0.24.6 本身，在纯净树上直接 `git apply` 即可干净应用，不需要靠旧版本 blob 做 3-way。上游把 `engine` crate 改名为 `engine-core` 后，`installed_profiles.rs`、`prefs/validate.rs` 仍随 `0002`（归属不变、路径更新）；`0001` 新增 4 个测试文件的签名适配也归 `0001`。原 `0003-host-fonts` 已移除（宿主字体加载迁至 `native/rust/src/lib.rs` 的 `install_host_fonts()`），**编号保留空洞**（0001/0002/0004/0005）以免破坏 `docs/native/upstream-sync.md` 对 0001/0005 的引用。
 
@@ -100,3 +100,15 @@ diff -rq --exclude=.git --exclude=target upstream/photocraft /path/to/repo/upstr
 - `app/host.rs` 工作树曾为 CRLF（autocrlf 检出 artifact 沿拷贝链传播），已 `sed 's/\r$//'` 归一为 LF（3,844 → 3,774 字节，恰减 70 个 CR），与 git 索引逐字节一致；补丁与基线统一 LF。注意此环境下 `grep -c`/`awk` 对含 CR 文件检测不可靠，**以 `od -c` 为判据**。
 
 校验结果：纯净 v0.24.6 树上按序 `git apply` 4 个补丁 **0 拒绝**，重放树与仓库树 `diff -rq` **无输出**（逐字节一致）。旧 5 补丁（v0.23.1 基线）备份在 `work/upgrade_0246/patches_backup_v0231/`。
+
+## v0.25.0 vendor 树状态说明（2027-01-01）
+
+`upstream/photocraft/` 树已替换为 **纯净 v0.25.0**（上游 tag `v0.25.0`，sha `ce1b4ec`，`git ls-remote` 实证）。纯净树用 `work/upgrade_0250/verify_tag_tree.py` 对照 GitHub trees API 清单（`_v0250/tree_v0250.json`）逐 blob 校验 git blob sha1：**7607 个 blob，0 缺失 / 0 不符 / 0 多余**，与 tag 逐字节一致。
+
+补丁系列用 `work/upgrade_0250/regen_patches_0250.py` 重生成到 0.25.0 基线：**4 个补丁 / 33 个文件**（0001=22 +557/-80、0002=6 +145/-10、0004=4 +55/-2、0005=1 +157/-7，合计 +914/-99）。生成器带 OWNER 硬断言（快照差异集必须等于映射表，未登记差异直接 FATAL），纯净树上按序 `git apply` **0 拒绝**，重放树与仓库树 `diff -rq` **逐字节一致**。
+
+相对 0.24.6 系列（30 文件）的新增登记（均归 `0001`）：触控导航与手写笔宿主扩展 `touch_nav.rs` / `input/stylus.rs` / `canvas/paint_tool.rs`（#120）；3 个上游测试文件的 `logic_frame`/`ui_frame` 签名机械适配（`palette_screen_mode_tests.rs` / `batch_set_action_tests.rs` / `batch_step_memory_tests.rs`，`&mut frame` → `Some(&mut frame)`）；`Cargo.lock` 的 `egui-wgpu`/`wgpu` 依赖条目。
+
+依赖与版本：craft-libs pin `a7a019e1`（与上游一致）；craft-i18n rev `3cce58e1cf01` 与 `craft-i18n.rev` 匹配，i18n 判定 **REUSE**；`versionName` 0.25.0 / `versionCode` 250000（`upstream_sync.py check/pins/versions` 全过）。
+
+真机全量测试 2027-01-01（设备 46G0225429001073，HALF_FOLD 态）：启动与中文 UI、11 个顶级菜单遍历、新建文档对话框、文档创建（1920×1080 RGB/8）、工具与图层面板响应、关窗「未保存的更改」确认弹窗均通过；hilog `PhotoCraft IME attached/detached` 生命周期日志完整。IME 提交与退格删除在 HALF_FOLD 态无法注入取证（软键盘窗口 [0,1689,2472,1607] 落在物理下半屏、快照捕获区外，注入点击 0 条 deleteLeft），与 2026-12-12 结论一致。

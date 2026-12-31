@@ -240,7 +240,12 @@ fn invalid_coordinates_or_bytes_cannot_mutate_a_document() {
     assert_eq!(app.session.documents().len(), 1);
     assert_eq!(app.session.active().unwrap().doc.layers.len(), before);
     assert!(app.ui.transform.is_none());
-    assert!(app.ui.notices.iter().any(
-        |n| n.title.contains("bad.png") || n.lines.iter().any(|line| line.contains("bad.png"))
-    ));
+    // The failed place is reported on the status bar, naming the dropped file. `ui.notices` is
+    // only an outbox: `notices::show` hands its contents to the window's toast queue within this
+    // frame's UI pass (mem::take), so it is empty again by the time the frame ends — asserting it
+    // after a frame would assert the outbox, not what the user sees. Upstream asserts the same
+    // user-visible channel for failed opens (ui-egui file_open/tests.rs: "Couldn't open
+    // unreadable.psd: couldn't read the file" on `ui.status`).
+    assert!(app.ui.status.contains("bad.png"), "{}", app.ui.status);
+    assert!(app.ui.status_error);
 }

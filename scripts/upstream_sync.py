@@ -139,16 +139,41 @@ def dep_line(name: str, version: str) -> str:
     return f"{name} = {{ {', '.join(parts)} }}{MARK}"
 
 
+# The wgpu family upstream patches to storytold/wgpu at a fixed rev (v0.25.0+): wgpu-hal plus
+# the crates it shares types with. The adapter drops the whole block and keeps the vendored
+# wgpu-hal path line instead. Verified 2026-12-29 at rev d8d7971a: the fork's wgpu-types, naga,
+# naga-types and wgpu-naga-bridge are byte-identical to crates.io 30.0.1 (src and manifest), so
+# those four patch lines are no-ops here; the fork's only wgpu-hal delta is a Direct3D 12
+# write-back fix that never runs on OHOS, while the vendored crate carries the GLES
+# uniform-block guard the OHOS renderer needs and the fork does not have (the fork .unwrap()s a
+# uniform block index the linker may optimize out; the vendor skips it gracefully). Revisit if
+# upstream ever starts calling fork-only wgpu APIs — the host build would then fail loudly.
+WGPU_FAMILY = ("wgpu-hal", "wgpu-types", "wgpu-naga-bridge", "naga", "naga-types")
+
+
 def patch_section(pins: dict[str, str]) -> str:
     """The [patch.crates-io] table the adapter should carry.
 
-    Upstream already patches wgpu-hal to the vendored crate when this fork needs the GLES
-    uniform-block fix, so that line is replaced rather than appended: the vendored directory is
-    named after the wgpu version and has to follow it.
+    Upstream's wgpu-family block (see WGPU_FAMILY) is replaced by the vendored wgpu-hal path
+    line: the vendored directory is named after the wgpu version and has to follow it. Every
+    other upstream patch line is copied verbatim.
     """
     lines = ["[patch.crates-io]"]
-    for line in upstream_patch_block().splitlines():
-        if line.strip().startswith("wgpu-hal"):
+    block = upstream_patch_block().splitlines()
+    family_at = [
+        index
+        for index, line in enumerate(block)
+        if line.strip().split("=", 1)[0].strip() in WGPU_FAMILY
+    ]
+    drop: set[int] = set()
+    if family_at:
+        start = family_at[0]
+        # Drop the contiguous comment lines that introduce the block, too.
+        while start > 0 and block[start - 1].strip().startswith("#"):
+            start -= 1
+        drop = set(range(start, family_at[-1] + 1))
+    for index, line in enumerate(block):
+        if index in drop:
             continue
         if line.strip():
             lines.append(line)

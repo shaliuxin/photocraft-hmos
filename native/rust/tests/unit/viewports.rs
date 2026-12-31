@@ -3,62 +3,55 @@ use egui::{ViewportClass, ViewportCommand};
 
 const ROOT_SIZE: egui::Vec2 = egui::vec2(1000., 800.);
 
+/// The current upstream path, end to end: floating a document puts it in
+/// `app.ui.document_windows.floating`, `extra_windows` shows it on the embedded fallback layer
+/// (the host keeps `embed_viewports` at its default), and closing the document takes the window
+/// with it. The registry never sees a window, so nothing is ever asked of the native layer.
 #[test]
-fn native_sub_window_opens_with_its_title_and_closes_from_the_system_button() {
-    let ctx = egui::Context::default();
-    // HarmonyOS normally embeds non-document viewports; the registry opens native ones.
-    assert!(ctx.embed_viewports());
-    let registry = Rc::new(RefCell::new(Registry::new(1., Default::default())));
-    install(registry.clone());
-    let mut seen = Seen::default();
-    let mut render = |time, show: bool| {
-        registry.borrow_mut().begin_frame(time, None, 1.);
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, ROOT_SIZE)),
-                ..Default::default()
-            },
-            |ui| {
-                if show {
-                    ui.ctx().show_viewport_immediate(
-                        doc_id(),
-                        ViewportBuilder::default()
-                            .with_title("Test Doc")
-                            .with_inner_size([600., 720.]),
-                        |ui, _class| {
-                            seen.calls += 1;
-                            seen.close_requested =
-                                ui.ctx().input(|i| i.viewport().close_requested());
-                        },
-                    );
-                }
-            },
-        );
-        assert!(ctx.embed_viewports(), "other UI retains its embedding preference");
+fn floating_document_opens_as_an_embedded_window_and_closes_with_its_document() {
+    use photocraft_ui_egui::{PhotocraftApp, Services, state::ViewKey};
+    let ctx = egui::Context::default(); // embed_viewports defaults to true, as the host runs it
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    let registry = registry(1.);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", serde_json::json!({"name": "Float", "width": 16, "height": 16}))
+        .unwrap();
+    app.sync_views();
+    let doc = app.session.active().expect("the new document is active").doc.id;
+    let rect = egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(600., 720.));
+    assert!(
+        app.ui.document_windows.float(&ViewKey::first(doc), rect).is_some(),
+        "the document floats"
+    );
+    let run = |app: &mut PhotocraftApp| {
+        registry.borrow_mut().begin_frame(0.0, None, 1.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, ROOT_SIZE)),
+            ..Default::default()
+        };
+        let mut output = super::super::editor_frame(&ctx, app, raw);
         let mut finished = registry.borrow_mut().finish_frame(&output.viewport_output);
         finished.textures.clear();
-        finished
+        // No GPU applies these deltas in a test; drop them cleanly like the frame() helper.
+        output.textures_delta.clear();
     };
-    assert_eq!(render(0., true).frames.len(), 1);
-    assert!(
-        matches!(
-            registry.borrow_mut().take_outbox().as_slice(),
-            [Command::Open { key: 1, title, width: 600, height: 720, .. }] if title == "Test Doc"
-        ),
-        "the registry asks for one native window with the viewport's title and size"
-    );
-    registry.borrow_mut().attach(1, 600, 720);
-    registry.borrow_mut().push_input(
-        1,
-        serde_json::from_str(r#"{"kind":"pointer","source":"pen","action":0,"x":50,"y":540,"sample":{"pressure":0.4,"tiltX":30,"tiltY":-20}}"#).unwrap(),
-        1.,
-    );
-    render(0.1, true);
-    registry.borrow_mut().request_close(1);
-    render(0.2, true);
-    assert_eq!(render(0.3, true).closed, [1]);
-    drop(render);
-    assert!(seen.close_requested, "the sub-window sees the system close");
+    // The editor needs a few frames before it draws its windows (fonts, layout).
+    for _ in 0..3 {
+        run(&mut app);
+    }
+    assert_eq!(app.ui.document_windows.floating.len(), 1, "one floating window stands");
+    assert!(ctx.embed_viewports(), "the host's embedding preference is untouched");
+    assert!(registry.borrow().is_empty(), "embedded viewports never reach the registry");
+    assert!(registry.borrow_mut().take_outbox().is_empty(), "no native window is asked for");
+    // Closing the document takes its window with it, through the same guarded close as the tab's ×.
+    app.run("file.close", serde_json::json!({"document": 0})).unwrap();
+    run(&mut app);
+    assert!(app.session.documents().is_empty(), "the document is gone");
+    assert!(app.ui.document_windows.floating.is_empty(), "its floating window went with it");
+    assert!(registry.borrow_mut().take_outbox().is_empty());
 }
 
 fn context() -> egui::Context {
@@ -314,27 +307,33 @@ fn window_commands_are_json_for_arkts() {
     );
 }
 
-/// The real upstream path: `canvas::extra_windows` opts into native windows only while it
-/// runs, so other viewports (Camera Raw) keep today's in-app behaviour.
+/// Two floated documents keep their placed rects and never disturb the host's embedding: the
+/// current upstream shows floating document windows on the embedded fallback layer, so the
+/// registry stays idle and `embed_viewports` is never toggled around `extra_windows` (the old
+/// native-doc-windows hook used to flip it while the floating windows ran).
 #[test]
-fn floating_document_windows_become_native_windows_without_embedding_the_rest() {
-    use photocraft_ui_egui::{PhotocraftApp, Services, state::DocWindow};
+fn floating_document_windows_stay_embedded_and_keep_their_placed_rects() {
+    use photocraft_ui_egui::{PhotocraftApp, Services, state::ViewKey};
     let ctx = egui::Context::default();
-    assert!(ctx.embed_viewports());
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
     let registry = registry(1.);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    app.native_doc_windows = true;
-    app.run("file.new", serde_json::json!({"width": 16, "height": 16}))
-        .unwrap();
-    app.ui.windows.push(DocWindow {
-        id: 7,
-        document: 0,
-        view: Default::default(),
-        open: true,
-        floating: true,
-        focused: false,
-        position: Some([20., 30.]),
-    });
+    for name in ["First", "Second"] {
+        app.run("file.new", serde_json::json!({"name": name, "width": 16, "height": 16}))
+            .unwrap();
+    }
+    app.sync_views();
+    let rects = [
+        egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(400., 300.)),
+        egui::Rect::from_min_size(egui::pos2(90., 70.), egui::vec2(400., 300.)),
+    ];
+    for (index, rect) in rects.iter().enumerate() {
+        let doc = app.session.documents()[index].doc.id;
+        assert!(app.ui.document_windows.float(&ViewKey::first(doc), *rect).is_some());
+    }
     let run = |app: &mut PhotocraftApp| {
         registry.borrow_mut().begin_frame(0.0, None, 1.0);
         let raw = egui::RawInput {
@@ -345,32 +344,31 @@ fn floating_document_windows_become_native_windows_without_embedding_the_rest() 
         let mut finished = registry.borrow_mut().finish_frame(&output.viewport_output);
         finished.textures.clear();
         output.textures_delta.clear();
-        finished.frames.len()
     };
     // The editor needs a few frames before it draws its windows (fonts, layout).
     for _ in 0..3 {
         run(&mut app);
     }
-    assert_eq!(run(&mut app), 1, "one child pass for the floating window");
-    assert!(ctx.embed_viewports(), "embedding restored for everything else");
-    match registry.borrow_mut().take_outbox().as_slice() {
-        [Command::Open { key: 1, title, x: Some(20), y: Some(30), .. }] => {
-            assert!(title.ends_with("window 7"), "{title}");
-        }
-        other => panic!("unexpected window commands: {other:?}"),
+    assert_eq!(app.ui.document_windows.floating.len(), 2, "both documents float");
+    assert!(ctx.embed_viewports(), "embedding is never toggled for floating windows");
+    assert!(registry.borrow().is_empty());
+    assert!(registry.borrow_mut().take_outbox().is_empty());
+    // Each window keeps the rect it was placed at.
+    let placed: Vec<egui::Rect> =
+        app.ui.document_windows.floating.iter().map(|(_, rect)| *rect).collect();
+    for rect in rects {
+        assert!(placed.contains(&rect), "{rect} keeps its placed rect, placed: {placed:?}");
     }
-    // The system close button asks the app to close the window; it then goes away.
-    registry.borrow_mut().request_close(1);
-    run(&mut app);
-    assert!(app.ui.windows.is_empty(), "extra_windows honoured the close request");
-    run(&mut app);
-    assert_eq!(registry.borrow_mut().take_outbox(), vec![Command::Close { key: 1 }]);
 }
 
 #[test]
 fn without_native_support_floating_windows_stay_embedded() {
     use photocraft_ui_egui::{PhotocraftApp, Services, state::DocWindow};
     let ctx = egui::Context::default();
+    // The runtime must be installed on the context the frame renders on: its command registry
+    // answers the dock's app-scope publishes (board.rs debug_assert), as the real host does in
+    // lib.rs before its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
     let registry = registry(1.);
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", serde_json::json!({"width": 16, "height": 16}))

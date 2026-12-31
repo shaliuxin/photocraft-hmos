@@ -8,7 +8,9 @@ fn publish(
     write: impl FnOnce(&str, &[u8]) -> Result<(), String>,
 ) -> Option<std::io::Result<()>> {
     // Private caches/recovery keep their crash-safe POSIX atomic replacement.
-    if !path.is_absolute() || path.starts_with(private) {
+    // Absolute-ness follows the HarmonyOS path contract (leading `/`), not the
+    // host OS, so dev hosts judge export paths the same way the device does.
+    if !crate::sandbox_paths::is_contract_absolute(path) || path.starts_with(private) {
         return None;
     }
     Some((|| {

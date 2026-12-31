@@ -1,8 +1,8 @@
 diff --git a/upstream/photocraft/crates/engine-core/src/installed_profiles.rs b/upstream/photocraft/crates/engine-core/src/installed_profiles.rs
-index 3650852d41d9eb77ae93edd6ef13f2dcf8c65a77..62439a458f7606a3de7b1eb3bb26adbc3383acbf 100644
+index b4aa427863a78ecaa76c365b0d5e5ac8c5a21010..96d01cb7464c4318021f60ca88c864ba80ac62f4 100644
 --- a/upstream/photocraft/crates/engine-core/src/installed_profiles.rs
 +++ b/upstream/photocraft/crates/engine-core/src/installed_profiles.rs
-@@ -43,9 +43,29 @@ const MAX_FILES: usize = 1000;
+@@ -44,9 +44,29 @@ const MAX_FILES: usize = 1000;
  /// Larger files are not profiles anyone prints with.
  const MAX_BYTES: u64 = 32 << 20;
  
@@ -33,7 +33,7 @@ index 3650852d41d9eb77ae93edd6ef13f2dcf8c65a77..62439a458f7606a3de7b1eb3bb26adbc
      let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
      if cfg!(windows) {
          let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-@@ -68,6 +88,7 @@ pub fn profile_dirs() -> Vec<PathBuf> {
+@@ -69,6 +89,7 @@ pub fn profile_dirs() -> Vec<PathBuf> {
          // The system catalog can consume the entire scan budget. Keep imported profiles discoverable.
          v.insert(0, dir);
      }
@@ -41,7 +41,7 @@ index 3650852d41d9eb77ae93edd6ef13f2dcf8c65a77..62439a458f7606a3de7b1eb3bb26adbc
      v
  }
  
-@@ -440,6 +461,22 @@ mod tests {
+@@ -485,6 +506,22 @@ mod tests {
          let _ = std::fs::remove_dir_all(&d);
      }
  
@@ -65,11 +65,11 @@ index 3650852d41d9eb77ae93edd6ef13f2dcf8c65a77..62439a458f7606a3de7b1eb3bb26adbc
      fn scan_of_nothing_is_empty() {
          assert!(scan(&[]).is_empty());
 diff --git a/upstream/photocraft/crates/engine-core/src/prefs/validate.rs b/upstream/photocraft/crates/engine-core/src/prefs/validate.rs
-index eea316957ac78e4eae1a0df1c694b5f471812dd2..9b94cb5a9b1c4910bf3037c0055d06f679804652 100644
+index 9e3d1b55d545cae14519d72ca020de2669a1c285..6fb969af5dca89b700cd8934b3240ff0c2fc3765 100644
 --- a/upstream/photocraft/crates/engine-core/src/prefs/validate.rs
 +++ b/upstream/photocraft/crates/engine-core/src/prefs/validate.rs
-@@ -44,13 +44,27 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
-     "enhancedControls.scrubbySliderAcceleration",
+@@ -48,15 +48,29 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
+     "notifications.featureOnboarding",
  ];
  
 +/// Desktop Linux (X11/Wayland). HarmonyOS / OHOS builds must not show this preference.
@@ -82,14 +82,16 @@ index eea316957ac78e4eae1a0df1c694b5f471812dd2..9b94cb5a9b1c4910bf3037c0055d06f6
 +
  /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?
  pub fn is_hidden(path: &str) -> bool {
--    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
 +    is_hidden_for(path, is_desktop_linux())
 +}
 +
 +/// Same as [`is_hidden`], with an explicit desktop-Linux flag so OHOS/non-Linux behaviour can
 +/// be unit-tested on any host.
 +pub fn is_hidden_for(path: &str, desktop_linux: bool) -> bool {
-+    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!desktop_linux && LINUX_ONLY.contains(&path))
+     HIDDEN_UNTIL_IMPLEMENTED.contains(&path)
+-        || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
++        || (!desktop_linux && LINUX_ONLY.contains(&path))
+         || (!cfg!(target_os = "windows") && WINDOWS_ONLY.contains(&path))
  }
  
 -/// Preferences that only do something on Linux; the dialog doesn't show them elsewhere. They
@@ -98,12 +100,12 @@ index eea316957ac78e4eae1a0df1c694b5f471812dd2..9b94cb5a9b1c4910bf3037c0055d06f6
 +/// Windows, macOS, wasm, or OHOS/HarmonyOS. They still load, save and round-trip everywhere.
  pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
  
- pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
+ /// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
 diff --git a/upstream/photocraft/crates/format/src/atomic.rs b/upstream/photocraft/crates/format/src/atomic.rs
-index 8ce3d49013d9e41dc125269630a2adaf97dbb458..991397e8b3dfbb47f1668cd6f2dae0cd3971aa5f 100644
+index f9f5af386e70413838bd6bf25118f95c194c0a64..51dcdaa02dd32feff21d2d6f2c8433780e29a9bb 100644
 --- a/upstream/photocraft/crates/format/src/atomic.rs
 +++ b/upstream/photocraft/crates/format/src/atomic.rs
-@@ -33,6 +33,10 @@
+@@ -41,6 +41,10 @@
  //!   portal where the file went; a staging file is removed and the save fails with an error that
  //!   says why.
  //!
@@ -114,8 +116,8 @@ index 8ce3d49013d9e41dc125269630a2adaf97dbb458..991397e8b3dfbb47f1668cd6f2dae0cd
  //! On the web there is no file system: writes go through the platform services (downloads), so
  //! this module is never reached there; on `wasm32` every call returns the `std` "unsupported"
  //! error.
-@@ -50,6 +54,20 @@ use std::io::{self, Seek, Write};
- use std::path::{Path, PathBuf};
+@@ -59,6 +63,20 @@ use std::io::{self, Seek, Write};
+ use std::path::{Component, Path, PathBuf};
  use std::sync::atomic::{AtomicU64, Ordering};
  
 +/// A sandboxed platform can publish completed bytes through its permission bridge.
@@ -135,7 +137,7 @@ index 8ce3d49013d9e41dc125269630a2adaf97dbb458..991397e8b3dfbb47f1668cd6f2dae0cd
  /// The file-system steps [`atomic_write_with`] performs. [`RealFs`] is the real thing; tests
  /// wrap it to inject failures.
  pub trait AtomicFs {
-@@ -298,12 +316,18 @@ impl RenameRetry {
+@@ -334,12 +352,18 @@ impl RenameRetry {
  /// Errors keep their [`io::ErrorKind`]. Before replacement they say the original is unchanged;
  /// a Windows publication-flush error says the new file may not survive a power loss.
  pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -156,7 +158,7 @@ index 8ce3d49013d9e41dc125269630a2adaf97dbb458..991397e8b3dfbb47f1668cd6f2dae0cd
  }
  
 diff --git a/upstream/photocraft/crates/text/src/cjk.rs b/upstream/photocraft/crates/text/src/cjk.rs
-index b7e509a6adda5b18cdea7c3f386bdbcd31fcad0a..55d58f858981987138085a181670a44f14cb9e72 100644
+index b4c41053d96f7e173a27d1590a1214b0d4b2b427..ed18f5008e52b51549b3943875f2b6247beee6a4 100644
 --- a/upstream/photocraft/crates/text/src/cjk.rs
 +++ b/upstream/photocraft/crates/text/src/cjk.rs
 @@ -113,11 +113,25 @@ pub fn ui_locale() -> Option<&'static str> {
@@ -249,28 +251,25 @@ index b7e509a6adda5b18cdea7c3f386bdbcd31fcad0a..55d58f858981987138085a181670a44f
      #[test]
      fn classify_chars() {
          let order = script_order(Some("en"));
-diff --git a/upstream/photocraft/crates/ui-egui/src/i18n.rs b/upstream/photocraft/crates/ui-egui/src/i18n.rs
-index e034d00e8e4513d6f0bdc2c6d6dffb8bc8f4dc11..2541c8e02fe2eaf6fa68108c59b1e352d86705fa 100644
---- a/upstream/photocraft/crates/ui-egui/src/i18n.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/i18n.rs
-@@ -37,6 +37,11 @@ mod system;
+diff --git a/upstream/photocraft/crates/ui-base/src/i18n.rs b/upstream/photocraft/crates/ui-base/src/i18n.rs
+index 0de11656790d07f575b7e1e06912878e14b54462..d366d55414cb7f5357c663522bac4378aa58134c 100644
+--- a/upstream/photocraft/crates/ui-base/src/i18n.rs
++++ b/upstream/photocraft/crates/ui-base/src/i18n.rs
+@@ -37,7 +37,7 @@ mod system;
  
- pub use system::{decimal_separator, system_lang};
+ #[cfg(any(test, feature = "testing"))]
+ pub use system::{as_on_web, with_system_tags};
+-pub use system::{decimal_separator, system_lang};
++pub use system::{decimal_separator, set_host_locale, system_lang};
  
-+/// Supply the system locale for an embedded native host before its first frame.
-+pub fn set_host_locale(tag: &str) {
-+    system::set_host_locale(tag);
-+}
-+
  use std::cell::Cell;
  use std::collections::HashMap;
- use std::sync::{LazyLock, OnceLock};
-diff --git a/upstream/photocraft/crates/ui-egui/src/i18n/system.rs b/upstream/photocraft/crates/ui-egui/src/i18n/system.rs
-index 1c92d978b93b790263bd0b8b77729b82768248d5..5335cb5b2717657da3c7b323073172a23793accc 100644
---- a/upstream/photocraft/crates/ui-egui/src/i18n/system.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/i18n/system.rs
+diff --git a/upstream/photocraft/crates/ui-base/src/i18n/system.rs b/upstream/photocraft/crates/ui-base/src/i18n/system.rs
+index f82cca45296341c2420bb2e75f3225b9f4f04f15..6fe939563d800788edf4d5c8f8928492ceaed1df 100644
+--- a/upstream/photocraft/crates/ui-base/src/i18n/system.rs
++++ b/upstream/photocraft/crates/ui-base/src/i18n/system.rs
 @@ -4,6 +4,17 @@ use super::Lang;
- #[cfg(test)]
+ #[cfg(any(test, feature = "testing", target_arch = "wasm32"))]
  use super::lang_from_tag;
  
 +/// The locale a native host supplied before its first frame: the HarmonyOS ArkUI shell passes
@@ -287,9 +286,9 @@ index 1c92d978b93b790263bd0b8b77729b82768248d5..5335cb5b2717657da3c7b323073172a2
  /// Resolve Auto against the current registry: the framework reads the system's language
  /// preferences once and matches them against the offered languages (English when none fits).
  pub fn system_lang() -> Lang {
-@@ -13,6 +24,9 @@ pub fn system_lang() -> Lang {
+@@ -20,6 +31,9 @@ pub fn system_lang() -> Lang {
      }
-     #[cfg(not(test))]
+     #[cfg(all(not(any(test, feature = "testing")), not(target_arch = "wasm32")))]
      {
 +        if let Some(tag) = HOST_TAG.get() {
 +            return super::lang_from_tag(tag).unwrap_or(Lang::EN);
@@ -297,32 +296,3 @@ index 1c92d978b93b790263bd0b8b77729b82768248d5..5335cb5b2717657da3c7b323073172a2
          let i18n = super::framework_i18n();
          Lang::from_code(i18n.code(i18n.system_lang())).unwrap_or(Lang::EN)
      }
-@@ -56,4 +70,4 @@ pub(super) fn with_system_tags<R>(tags: &[&str], run: impl FnOnce() -> R) -> R {
-     }
-     let _restore = Restore(TEST_SYSTEM_TAGS.replace(tags.iter().map(|tag| (*tag).to_owned()).collect()));
-     run()
--}
-+}
-\ No newline at end of file
-diff --git a/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs b/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs
-index f411e429c622eb8129cb5c1520545c27965525ca..9d33715ebf07439fd58f104cc720f71f488977be 100644
---- a/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs
-+++ b/upstream/photocraft/crates/ui-egui/tests/it/system_locale.rs
-@@ -23,5 +23,16 @@ fn native_first_launch_follows_os_ui_preferences() {
-     h.run_steps(4);
-     assert_eq!(h.state().session.prefs().interface.language, "auto");
-     assert_eq!(i18n::current(), expected, "native language preferences: {tags:?}");
--    assert!(h.query_by_label(i18n::tr(expected, "File")).is_some(), "the first-launch menu must use the OS UI language");
-+    // The craft menu bar appends the English label's letter in parentheses after a title with
-+    // no ASCII letter or digit ("文件(F)", as Windows menus do in those languages; see
-+    // craft-libs' `menu::bar::keys`). Mirror that suffix here so the query matches the label
-+    // the bar draws: kittest's `query_by_label` is an exact match, so "文件" alone would never
-+    // find "文件(F)".
-+    let bare = i18n::tr(expected, "File");
-+    let shown = if bare.chars().any(|c| c.is_ascii_alphanumeric()) {
-+        bare.to_owned()
-+    } else {
-+        format!("{bare}(F)")
-+    };
-+    assert!(h.query_by_label(&shown).is_some(), "the first-launch menu must use the OS UI language (File heading {shown:?})");
- }

@@ -15,6 +15,8 @@ use photocraft_ui_egui::stylus::{PenSample, StylusFeed};
 use serde::Deserialize;
 
 /// 线格式里的一笔读数。缺省压力按 1.0，与上游 `PenSample::default()` 一致。
+/// v0.25.0 上游给 `PenSample` 加了 `rotation_available`（三态：确认有旋转读数 / 确认没有 /
+/// 未知）；ArkTS 侧暂不上报，缺省 None 即「未知」，上游 `pointer()` 的回退按 rotation≠0 推断可用。
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PenReading {
@@ -22,6 +24,7 @@ pub struct PenReading {
     pub tilt_x: f32,
     pub tilt_y: f32,
     pub rotation: f32,
+    pub rotation_available: Option<bool>,
     pub eraser: bool,
 }
 
@@ -32,6 +35,7 @@ impl Default for PenReading {
             tilt_x: 0.0,
             tilt_y: 0.0,
             rotation: 0.0,
+            rotation_available: None,
             eraser: false,
         }
     }
@@ -45,6 +49,7 @@ impl PenReading {
             tilt_x: self.tilt_x,
             tilt_y: self.tilt_y,
             rotation: self.rotation,
+            rotation_available: self.rotation_available,
             eraser: self.eraser,
         }
         .sanitized()

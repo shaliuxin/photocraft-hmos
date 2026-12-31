@@ -32,9 +32,24 @@ const PATH_KEYS: &[&str] = &[
     "xmp",
 ];
 
+/// True when `path` is absolute under the HarmonyOS path contract.
+///
+/// The contract is host-independent: a leading `/` marks an OHOS absolute path
+/// (e.g. `/data/app/files`). `std::path::Path::is_absolute()` alone is
+/// OS-dependent — Windows dev hosts reject contract paths — so the leading
+/// component is checked directly, while OS-absolute paths (`C:\...` on
+/// Windows dev hosts) still count. On OHOS both tests agree, so device
+/// behaviour is unchanged.
+pub fn is_contract_absolute(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::RootDir)) || path.is_absolute()
+}
+
 /// Lexically normalised absolute path (`.` and `..` folded); `None` for a relative path.
+///
+/// Absolute-ness follows [`is_contract_absolute`], so OHOS contract paths
+/// normalise the same way on every host.
 fn normalize(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
+    if !is_contract_absolute(path) {
         return None;
     }
     let mut out = PathBuf::new();

@@ -107,6 +107,7 @@ fn out_of_range_and_non_finite_readings_are_sanitised() {
             tilt_x: f32::NAN,
             tilt_y: -400.0,
             rotation: -10.0,
+            rotation_available: None,
             eraser: true,
         }),
     );
@@ -124,6 +125,7 @@ fn at(tilt_x: f32, tilt_y: f32) -> PenSample {
         tilt_x,
         tilt_y,
         rotation: 0.0,
+        rotation_available: None,
         eraser: false,
     }
 }

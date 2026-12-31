@@ -147,9 +147,19 @@ fn real_text_edit_accepts_composition_commit_unicode_delete_and_rejects_stale_fo
 #[test]
 fn canvas_type_session_opens_ime_and_accepts_composition_and_unicode_deletion() {
     use photocraft_engine::doc::{LayerContent, LayerId};
-    use photocraft_ui_egui::{PhotocraftApp, Services, state::TextEdit};
+    use photocraft_ui_egui::{PhotocraftApp, Services};
     let ctx = egui::Context::default();
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    // 0.25.0: reveal_canvas_caret reads canvas::active_view, which resolves the canvas
+    // space through the framework ToolHost on the app's own context — per-ctx session
+    // state that only a frame running on that context fills. Build the app on the context
+    // the frames render on and install the runtime first, as the real host does before
+    // its first frame.
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    let mut app = PhotocraftApp::with_context(
+        ctx.clone(),
+        photocraft_engine::Session::new(),
+        Services::default(),
+    );
     app.ui.tool = photocraft_ui_egui::state::Tool::Type;
     app.run("file.new", serde_json::json!({"width":128,"height":128}))
         .unwrap();
@@ -161,18 +171,47 @@ fn canvas_type_session_opens_ime_and_accepts_composition_and_unicode_deletion() 
         .unwrap()["layer"]
         .as_u64()
         .unwrap();
-    app.ui.text_edit = Some(TextEdit {
-        layer,
-        document: None,
-        caret: 0,
-        anchor: 0,
-        session: "test-type".into(),
-        created: false,
-        mask: false,
-        // 0.24.1: TextEdit dropped dragging/resize/preedit; the framework editor owns
-        // composition state now.
-    });
-    let rect = egui::Rect::from_min_size(egui::pos2(20., 30.), egui::vec2(1., 24.));
+    // 0.25.0: the framework's IME engine (craft-libs ui-contract runtime/ime.rs) takes
+    // IME events out of the raw input only while a framework editor owns the IME, and
+    // ownership comes from the editor holding the keyboard (the focus system's text root,
+    // resolved at the end hook and handed to the engine at the next begin hook). Every
+    // production path that opens a type edit asks for that keyboard — begin_edit ->
+    // focus_editor -> take_editor_focus -> focus::request(Doc(TYPE_EDITOR)) — so the test
+    // opens the session through the same public production entry the Layers panel's edit
+    // uses instead of installing the TextEdit state by hand, which left the editor without
+    // the keyboard and every composition event undelivered.
+    photocraft_ui_egui::type_tool::edit_active(&mut app, &ctx)
+        .expect("the created type layer is the active one");
+    // A canvas pass must have run before active_view can answer. The view's rect is the
+    // canvas on screen inside the rulers: 0.24.x's ViewXform::active read the host-settable
+    // `last_canvas_rect` (the old test pinned it to a 100x40 band so a caret at y 30-54
+    // poked below its bottom edge), while 0.25.0 reads the framework's shown space — so
+    // the caret geometry below is relative to what a real frame produces.
+    let render = |app: &mut PhotocraftApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 800.),
+            )),
+            ..Default::default()
+        };
+        app.host_input(&ctx, &mut raw);
+        let _ = ctx.run_logic(&raw, |ctx| app.host_logic(ctx));
+        let mut output = ctx.run_ui(raw, |ui| app.host_ui(ui));
+        output.textures_delta.clear();
+    };
+    for _ in 0..4 {
+        render(&mut app, vec![]);
+    }
+    let region = photocraft_ui_egui::canvas::active_view(&app)
+        .expect("a canvas pass ran on ctx")
+        .rect;
+    // A caret below the canvas's bottom edge must scroll the view down to reveal it.
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(region.center().x, region.bottom() - 10.),
+        egui::vec2(1., 30.),
+    );
     let mut output = egui::PlatformOutput::default();
     output.ime = Some(egui::output::IMEOutput {
         owner: egui::Id::new("test-type"),
@@ -188,11 +227,11 @@ fn canvas_type_session_opens_ime_and_accepts_composition_and_unicode_deletion() 
     let mut sync = ImeSync::default();
     sync.update(&ctx, &output, Some(&app));
     assert_eq!(sync.last.as_ref().unwrap().show_request, 1);
-    app.last_canvas_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100., 40.));
     let before = app.ui.views[app.session.active_index().unwrap()].center[1];
     assert!(reveal_canvas_caret(&mut app, &output));
     assert!(app.ui.views[app.session.active_index().unwrap()].center[1] > before);
-    let visible = egui::Rect::from_min_size(egui::pos2(20., 10.), egui::vec2(1., 10.));
+    // A caret fully inside the visible band leaves the view alone.
+    let visible = region.shrink(20.);
     let mut inside = output.clone();
     inside.ime.as_mut().unwrap().rect = visible;
     inside.ime.as_mut().unwrap().cursor_rect = visible;
@@ -202,6 +241,19 @@ fn canvas_type_session_opens_ime_and_accepts_composition_and_unicode_deletion() 
         ("ime_commit", "你好😀", 0, "你好😀"),
         ("ime_delete_left", "", 2, "你好"),
     ] {
+        // The framework's IME engine guards the keys that end a composition (Backspace,
+        // Delete, Enter, Escape, Space) for one frame after a commit (craft-libs
+        // ui-contract runtime/ime.rs, GUARD_FRAMES = 1): the commit raises the guard during
+        // its frame, and the next frame's input hook drops those keys, then clears the guard.
+        // The production event loop runs idle frames between input batches, so a real
+        // Backspace never lands in that guarded frame; a driver that feeds exactly one frame
+        // per batch does, and the delete item's Backspace would be dropped. Run an idle frame
+        // before each batch, as the production loop and the framework's own commit_tests
+        // `frames` helper (two frames per event) do.
+        {
+            let mut idle = super::super::editor_frame(&ctx, &mut app, egui::RawInput::default());
+            idle.textures_delta.clear();
+        }
         let mut events = vec![];
         sync.input(
             &ctx,

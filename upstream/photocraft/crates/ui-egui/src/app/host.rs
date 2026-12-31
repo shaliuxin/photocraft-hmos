@@ -34,7 +34,12 @@ impl PhotocraftApp {
         }
         // Native menu clicks become the commands they fire (see `native_menu`).
         native_menu::poll(self, ctx);
-        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
+        // A paste the performance report held back must not come back with its key's release
+        // (same gate the desktop's `raw_input_hook` runs); v0.25.0 gave `clipboard_keys` its
+        // fourth argument, the text reader the type-edit paste consults (#18254).
+        if !shortcuts::measuring(self) {
+            shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input, &mut shortcuts::services_text_reader(&mut self.services));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).

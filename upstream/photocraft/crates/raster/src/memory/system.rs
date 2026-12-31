@@ -32,11 +32,16 @@ pub struct SystemMemory {
     /// zero refused every file wherever those files could not be read (a confined snap, #20746),
     /// while Windows, macOS and the web admit without any cgroup figure too.
     pub constraint_unreadable: bool,
+    /// The memory limit of the process's cgroup in bytes (the lowest one on its visible path), when
+    /// a readable finite limit applies; `None` without one. Unlike `available_ram` it does not move
+    /// with use: it caps what this process can ever reach, which the host's installed memory
+    /// overstates ([`super::reachable_memory`]).
+    pub cgroup_limit: Option<u64>,
 }
 
 impl SystemMemory {
     /// Unknown memory measurement.
-    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false };
+    pub const UNKNOWN: Self = Self { available_ram: None, swap_free: None, commit_headroom: None, constraint_unreadable: false, cgroup_limit: None };
 }
 
 /// Measures [`SystemMemory`] from the platform provider.
@@ -113,6 +118,9 @@ fn ohos_snapshot_from(info: &str) -> SystemMemory {
         swap_free: Some(0),
         commit_headroom: None,
         constraint_unreadable: false,
+        // v0.25.0 added this field upstream: the OHOS sandbox hides the cgroup
+        // hierarchy, so there is no readable constraint to report (same as UNKNOWN).
+        cgroup_limit: None,
     }
 }
 
@@ -157,13 +165,45 @@ pub fn memory_backed_in(mountinfo: &str, path: &Path) -> bool {
     matches!(best.map(|(_, f)| f).as_deref(), Some("tmpfs") | Some("ramfs"))
 }
 
+/// Decodes mountinfo/mount-path octal escapes (`\040` space, `\011` tab, `\134` backslash).
+/// OHOS-native copy of `linux::unescape`: drives.rs asks for this under
+/// `#[cfg(target_os = "linux")]`, which OHOS satisfies, while the `linux` module itself
+/// stays excluded there (see the gate below). Same self-contained-answer pattern as
+/// [`memory_backed_in`].
+#[cfg(target_env = "ohos")]
+pub(crate) fn unescape_mount_path(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\\'
+            && let Some(digits) = bytes.get(index + 1..index + 4)
+        {
+            let code = digits.iter().try_fold(0u32, |acc, digit| {
+                let value = digit.checked_sub(b'0')?;
+                (value < 8).then_some(acc * 8 + u32::from(value))
+            });
+            if let Some(byte) = code.and_then(|code| u8::try_from(code).ok()) {
+                out.push(byte);
+                index += 4;
+                continue;
+            }
+        }
+        out.push(byte);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 // OpenHarmony reports target_os="linux" but its cgroup layout is not a Linux cgroup
 // hierarchy an app can read (see the OHOS provider above). Excluding this module keeps the
 // generic v1/v2 walk out of OHOS builds entirely: it would otherwise be dead code there.
-// The one symbol OHOS still needs from it (`memory_backed_in`) has an OHOS-native answer
-// above, so the exclusion stays.
+// The two symbols OHOS still needs from it (`memory_backed_in`, `unescape_mount_path`) have
+// OHOS-native answers above, so the exclusion stays.
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub use linux::memory_backed_in;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub(crate) use linux::unescape as unescape_mount_path;
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(super) mod linux {
@@ -190,8 +230,9 @@ pub(super) mod linux {
     pub(super) enum CgroupLimits {
         /// No memory controller in this process's hierarchy: host memory applies.
         NotConstrained,
-        /// Headroom under the memory controller; `None` means that dimension is unlimited.
-        Limited { ram: Option<u64>, swap: Option<u64> },
+        /// Headroom under the memory controller, and the lowest `limit` on RAM itself; `None` means
+        /// that dimension is unlimited.
+        Limited { ram: Option<u64>, swap: Option<u64>, limit: Option<u64> },
         /// A memory controller may exist but its mount, path or limit could not be read. The
         /// snapshot keeps the host figures and sets [`SystemMemory::constraint_unreadable`].
         Unreadable,
@@ -247,11 +288,11 @@ pub(super) mod linux {
         let host_ram = info.as_deref().and_then(|i| meminfo(i, "MemAvailable:"));
         let host_swap = info.as_deref().and_then(|i| meminfo(i, "SwapFree:"));
 
-        let (cgroup_ram, cgroup_swap) = match cgroup_limits(proc_root, sys_root) {
-            CgroupLimits::NotConstrained => (None, None),
-            CgroupLimits::Limited { ram, swap } => (ram, swap),
+        let (cgroup_ram, cgroup_swap, cgroup_limit) = match cgroup_limits(proc_root, sys_root) {
+            CgroupLimits::NotConstrained => (None, None, None),
+            CgroupLimits::Limited { ram, swap, limit } => (ram, swap, limit),
             CgroupLimits::Unreadable => {
-                return SystemMemory { available_ram: host_ram, swap_free: host_swap, commit_headroom: None, constraint_unreadable: true };
+                return SystemMemory { available_ram: host_ram, swap_free: host_swap, commit_headroom: None, constraint_unreadable: true, cgroup_limit: None };
             }
         };
 
@@ -267,7 +308,7 @@ pub(super) mod linux {
             (None, Some(cgroup)) => Some(cgroup),
             (None, None) => None,
         };
-        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false }
+        SystemMemory { available_ram, swap_free, commit_headroom: None, constraint_unreadable: false, cgroup_limit }
     }
 
     pub(super) fn available() -> Option<u64> {
@@ -601,6 +642,7 @@ pub(super) mod linux {
 
         let mut ram: Option<u64> = None;
         let mut swap: Option<u64> = None;
+        let mut limit: Option<u64> = None;
         let mut enabled = false;
         for (index, path) in nodes.iter().enumerate() {
             let expected = if index == 0 {
@@ -625,6 +667,7 @@ pub(super) mod linux {
                     let inactive = read_stat(&path.join("memory.stat"), "inactive_file");
                     let room = max.saturating_sub(current.saturating_sub(inactive));
                     ram = Some(ram.map_or(room, |r| r.min(room)));
+                    limit = Some(limit.map_or(max, |l| l.min(max)));
                 }
                 Limit::Unlimited => enabled = true,
                 Limit::Invalid => return CgroupLimits::Unreadable,
@@ -649,7 +692,7 @@ pub(super) mod linux {
         }
 
         if enabled {
-            return CgroupLimits::Limited { ram, swap };
+            return CgroupLimits::Limited { ram, swap, limit };
         }
         match controller {
             // The controller is genuinely absent, or available but not enabled anywhere on the
@@ -674,6 +717,7 @@ pub(super) mod linux {
         }
         let mut ram: Option<u64> = None;
         let mut swap: Option<u64> = None;
+        let mut limit: Option<u64> = None;
         let mut enabled = false;
         let mut node = Some(dir.leaf.as_path());
         let mut depth = 0;
@@ -704,6 +748,7 @@ pub(super) mod linux {
                         .unwrap_or(0);
                     let room = bytes.saturating_sub(usage.saturating_sub(inactive));
                     ram = Some(ram.map_or(room, |r| r.min(room)));
+                    limit = Some(limit.map_or(bytes, |l| l.min(bytes)));
                     Some(bytes)
                 }
             };
@@ -719,6 +764,7 @@ pub(super) mod linux {
                     // Memory plus swap is bounded by memsw, so its remaining room also bounds RAM.
                     let combined_room = bytes.saturating_sub(memsw_usage);
                     ram = Some(ram.map_or(combined_room, |r| r.min(combined_room)));
+                    limit = Some(limit.map_or(bytes, |l| l.min(bytes)));
                     if let Some(memory_limit) = memory_limit {
                         // Swap can only use the part of memsw above the memory limit after the
                         // swap already in use; filling RAM to its own limit does not consume it.
@@ -743,7 +789,7 @@ pub(super) mod linux {
             // The v1 hierarchy claims a memory controller but never exposed a limit file.
             return CgroupLimits::Unreadable;
         }
-        CgroupLimits::Limited { ram, swap }
+        CgroupLimits::Limited { ram, swap, limit }
     }
 
     /// Reads a cgroup limit file: `max` is unlimited, a number is a byte limit, and a missing file
@@ -800,7 +846,7 @@ pub(super) mod linux {
     }
 
     /// Decodes mountinfo/mount-path octal escapes (`\040` space, `\011` tab, `\134` backslash).
-    fn unescape(value: &str) -> String {
+    pub(crate) fn unescape(value: &str) -> String {
         let bytes = value.as_bytes();
         let mut out = Vec::with_capacity(bytes.len());
         let mut index = 0;
@@ -847,6 +893,7 @@ mod windows_mem {
                 swap_free: None,
                 commit_headroom: Some(msx.ullAvailPageFile),
                 constraint_unreadable: false,
+                cgroup_limit: None,
             },
             Err(_) => SystemMemory::UNKNOWN,
         }
@@ -909,7 +956,7 @@ mod macos_mem {
             Err(_) => return SystemMemory::UNKNOWN,
         };
         match super::macos_available_ram(system.total_memory(), system.free_memory(), system.available_memory(), system.used_memory()) {
-            Some(ram) => SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false },
+            Some(ram) => SystemMemory { available_ram: Some(ram), swap_free: None, commit_headroom: None, constraint_unreadable: false, cgroup_limit: None },
             None => SystemMemory::UNKNOWN,
         }
     }
@@ -1023,7 +1070,7 @@ mod tests {
         write(&proc.join("self/mountinfo"), &format!("30 20 0:26 / {} rw,relatime - cgroup2 cgroup2 rw\n", escaped));
         write(&mount.join("app/memory.max"), "1073741824\n");
         write(&mount.join("app/memory.current"), "0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None });
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None, limit: Some(1 << 30) });
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 
@@ -1038,16 +1085,24 @@ mod tests {
         write(&sys.join("memory.current"), "2147483648\n");
         write(&sys.join("memory.stat"), "inactive_file 1073741824\n");
         write(&leaf.join("memory.max"), "max\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(7 << 30), swap: None }, "the parent's limit applies");
+        assert_eq!(
+            linux::cgroup_limits(&proc, &sys),
+            linux::CgroupLimits::Limited { ram: Some(7 << 30), swap: None, limit: Some(8 << 30) },
+            "the parent's limit applies"
+        );
 
         write(&leaf.join("memory.max"), "4294967296\n");
         write(&leaf.join("memory.current"), "1073741824\n");
         write(&leaf.join("memory.stat"), "inactive_file 0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(3 << 30), swap: None }, "the tighter leaf limit wins");
+        assert_eq!(
+            linux::cgroup_limits(&proc, &sys),
+            linux::CgroupLimits::Limited { ram: Some(3 << 30), swap: None, limit: Some(4 << 30) },
+            "the tighter leaf limit wins"
+        );
 
         write(&leaf.join("memory.swap.max"), "1073741824\n");
         write(&leaf.join("memory.swap.current"), "268435456\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(3 << 30), swap: Some(768 << 20) });
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(3 << 30), swap: Some(768 << 20), limit: Some(4 << 30) });
 
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
@@ -1064,7 +1119,11 @@ mod tests {
         write(&sys.join("cgroup.subtree_control"), "+cpu +memory\n");
         write(&sys.join("app/memory.max"), "1073741824\n");
         write(&sys.join("app/memory.current"), "0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None }, "a missing root file is normal");
+        assert_eq!(
+            linux::cgroup_limits(&proc, &sys),
+            linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None, limit: Some(1 << 30) },
+            "a missing root file is normal"
+        );
 
         write(&sys.join("cgroup.controllers"), "cpu io\n");
         write(&sys.join("cgroup.subtree_control"), "+cpu\n");
@@ -1129,7 +1188,7 @@ mod tests {
         write(&proc.join("self/mountinfo"), &format!("30 20 0:26 / {} rw - cgroup2 cgroup2 rw\n", alt.display()));
         write(&alt.join("app/memory.max"), "1073741824\n");
         write(&alt.join("app/memory.current"), "0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None });
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None, limit: Some(1 << 30) });
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
 
         // Available but not delegated anywhere on the path: no cgroup limit applies.
@@ -1160,14 +1219,14 @@ mod tests {
         write(&narrow.join("memory.max"), "max\n");
         assert_eq!(
             linux::cgroup_limits(&proc, &sys),
-            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: None },
+            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: None, limit: Some(2 << 30) },
             "the hierarchy's own mount exposes user.slice's limit; the deep bind mount would hide it"
         );
 
         write(&proc.join("self/mountinfo"), &format!("31 30 0:26 /user.slice/app.scope {} rw - cgroup2 cgroup2 rw\n", narrow.display()));
         assert_eq!(
             linux::cgroup_limits(&proc, &sys),
-            linux::CgroupLimits::Limited { ram: None, swap: None },
+            linux::CgroupLimits::Limited { ram: None, swap: None, limit: None },
             "the bind mount alone cannot see the ancestor limit, which is why the widest view is preferred"
         );
 
@@ -1193,32 +1252,40 @@ mod tests {
         write(&mount.join("memory.usage_in_bytes"), "2147483648\n");
         write(&mount.join("memory.stat"), "total_inactive_file 1073741824\n");
         write(&leaf.join("memory.limit_in_bytes"), "9223372036854771712\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(7 << 30), swap: None }, "the v1 sentinel is unlimited");
+        assert_eq!(
+            linux::cgroup_limits(&proc, &sys),
+            linux::CgroupLimits::Limited { ram: Some(7 << 30), swap: None, limit: Some(8 << 30) },
+            "the v1 sentinel is unlimited"
+        );
 
         write(&leaf.join("memory.limit_in_bytes"), "3221225472\n");
         write(&leaf.join("memory.usage_in_bytes"), "1073741824\n");
         write(&leaf.join("memory.stat"), "total_inactive_file 0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: None }, "the tighter leaf limit wins");
+        assert_eq!(
+            linux::cgroup_limits(&proc, &sys),
+            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: None, limit: Some(3 << 30) },
+            "the tighter leaf limit wins"
+        );
 
         write(&mount.join("memory.memsw.limit_in_bytes"), "9663676416\n");
         write(&mount.join("memory.memsw.usage_in_bytes"), "2147483648\n");
         assert_eq!(
             linux::cgroup_limits(&proc, &sys),
-            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(1 << 30) },
+            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(1 << 30), limit: Some(3 << 30) },
             "swap room is memsw limit - memory limit - swap used at the same ancestor, not combined headroom minus RAM headroom"
         );
 
         write(&mount.join("memory.memsw.usage_in_bytes"), "3221225472\n");
         assert_eq!(
             linux::cgroup_limits(&proc, &sys),
-            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(0) },
+            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(0), limit: Some(3 << 30) },
             "a gigabyte already swapped uses the ancestor's whole swap allowance"
         );
 
         write(&mount.join("memory.memsw.limit_in_bytes"), "10737418240\n");
         assert_eq!(
             linux::cgroup_limits(&proc, &sys),
-            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(1 << 30) },
+            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(1 << 30), limit: Some(3 << 30) },
             "only the memsw allowance above the memory limit counts as added swap room"
         );
 
@@ -1226,7 +1293,11 @@ mod tests {
         write(&leaf.join("memory.limit_in_bytes"), "9223372036854771712\n");
         write(&mount.join("memory.memsw.limit_in_bytes"), "2147483648\n");
         write(&mount.join("memory.memsw.usage_in_bytes"), "0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(0) }, "memsw alone still caps RAM");
+        assert_eq!(
+            linux::cgroup_limits(&proc, &sys),
+            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(0), limit: Some(2 << 30) },
+            "memsw alone still caps RAM"
+        );
 
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
@@ -1251,7 +1322,7 @@ mod tests {
 
         assert_eq!(
             linux::cgroup_limits(&proc, &sys),
-            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(1 << 30) },
+            linux::CgroupLimits::Limited { ram: Some(2 << 30), swap: Some(1 << 30), limit: Some(3 << 30) },
             "root swap allowance is 9 - 8 - 0 = 1 GiB; /a contributes 9 GiB and the leaf adds no swap limit"
         );
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
@@ -1269,7 +1340,7 @@ mod tests {
         write(&mount.join("memory.stat"), "total_inactive_file 0\n");
         write(&mount.join("child/memory.limit_in_bytes"), "1073741824\n");
         write(&mount.join("child/memory.usage_in_bytes"), "0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None });
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None, limit: Some(1 << 30) });
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 
@@ -1280,7 +1351,7 @@ mod tests {
         write(&proc.join("self/cgroup"), "0::/app.scope\n");
         write(&sys.join("app.scope/memory.max"), "1073741824\n");
         write(&sys.join("app.scope/memory.current"), "0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None });
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None, limit: Some(1 << 30) });
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
 
         let (proc, sys) = fixture("fallback-v1");
@@ -1291,7 +1362,7 @@ mod tests {
         write(&sys.join("memory/app/memory.limit_in_bytes"), "1073741824\n");
         write(&sys.join("memory/app/memory.usage_in_bytes"), "0\n");
         write(&sys.join("memory/app/memory.stat"), "total_inactive_file 0\n");
-        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None });
+        assert_eq!(linux::cgroup_limits(&proc, &sys), linux::CgroupLimits::Limited { ram: Some(1 << 30), swap: None, limit: Some(1 << 30) });
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 
@@ -1306,6 +1377,7 @@ mod tests {
         assert_eq!(snap.available_ram, Some(12 << 30), "an unreadable limit is not zero free memory");
         assert_eq!(snap.swap_free, Some(2 << 30));
         assert!(snap.constraint_unreadable, "callers can still tell the limit was not read");
+        assert_eq!(snap.cgroup_limit, None, "an unreadable limit is not a measured cgroup");
         assert_eq!(linux::available_at(&proc, &sys), Some(14 << 30));
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
 
@@ -1416,6 +1488,17 @@ mod tests {
         assert_eq!(snap.swap_free, Some(512 << 20));
         assert_eq!(snap.commit_headroom, None);
         assert_eq!(linux::available_at(&proc, &sys), Some((4 << 30) + (512 << 20)), "legacy helper keeps RAM + swap");
+        assert_eq!(snap.cgroup_limit, Some(4 << 30), "the cgroup bounds available RAM");
+        // A cgroup roomier than the host's MemAvailable leaves available RAM to the host, but its
+        // limit is still reported: it caps what the process can reach.
+        write(&sys.join("app.scope/memory.max"), "34359738368\n");
+        let snap = linux::snapshot_at(&proc, &sys);
+        assert_eq!(snap.available_ram, Some(12 << 30));
+        assert_eq!(snap.cgroup_limit, Some(32 << 30));
+        // Memory in use takes room, but the limit stays.
+        write(&sys.join("app.scope/memory.current"), "25769803776\n");
+        let snap = linux::snapshot_at(&proc, &sys);
+        assert_eq!((snap.available_ram, snap.cgroup_limit), (Some(8 << 30), Some(32 << 30)));
         std::fs::remove_dir_all(proc.parent().unwrap()).unwrap();
     }
 

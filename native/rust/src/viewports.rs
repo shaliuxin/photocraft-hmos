@@ -106,6 +106,10 @@ pub struct Registry {
     by_key: HashMap<u32, ViewportId>,
     next_key: u32,
     outbox: Vec<Command>,
+    /// Viewport commands the app sent to an immediate viewport, stashed by [`Registry::collect`]
+    /// and converted by [`Registry::finish_frame`]: the fork delivers an immediate viewport's own
+    /// command queue with its nested `FullOutput`, and nothing else reads it.
+    queued: Vec<(ViewportId, egui::ViewportCommand)>,
     scale: f32,
     zoom: f32,
     time: f64,
@@ -125,6 +129,7 @@ impl Registry {
             by_key: HashMap::new(),
             next_key: 1,
             outbox: Vec::new(),
+            queued: Vec::new(),
             scale,
             zoom: 1.0,
             time: 0.0,
@@ -235,6 +240,16 @@ impl Registry {
 
     /// Stash a finished child pass: textures in pass order, shapes of the latest pass.
     fn collect(&mut self, id: ViewportId, mut output: FullOutput) {
+        // The fork delivers an immediate viewport's own command queue with its nested
+        // FullOutput (the renderer "must be able to apply ordering-sensitive commands");
+        // nothing else reads that queue, so stash it for finish_frame to convert.
+        for (vid, vout) in &output.viewport_output {
+            if *vid == id {
+                self.queued
+                    .extend(vout.commands.iter().cloned().map(|c| (*vid, c)));
+                break;
+            }
+        }
         self.textures
             .append(std::mem::take(&mut output.textures_delta));
         for command in &output.platform_output.commands {
@@ -254,6 +269,38 @@ impl Registry {
         }
     }
 
+    /// One viewport command the app queued for a window, turned into the outbox command
+    /// ArkTS acts on: title and size are the pair with a sub-window counterpart.
+    fn apply_viewport_command(
+        &mut self,
+        id: ViewportId,
+        command: &egui::ViewportCommand,
+        ppp: f32,
+    ) {
+        let Some(child) = self.children.get_mut(&id) else {
+            return;
+        };
+        match command {
+            egui::ViewportCommand::Title(title) if child.title != *title => {
+                child.title = title.clone();
+                self.outbox.push(Command::Title {
+                    key: child.key,
+                    title: child.title.clone(),
+                });
+            }
+            egui::ViewportCommand::InnerSize(size) => {
+                let width = to_px(size.x, ppp, MIN_SIZE.x);
+                let height = to_px(size.y, ppp, MIN_SIZE.y);
+                self.outbox.push(Command::Resize {
+                    key: child.key,
+                    width,
+                    height,
+                });
+            }
+            _ => {}
+        }
+    }
+
     /// End of the root frame. Closes windows the app stopped showing and applies title/size
     /// commands the app queued for them.
     pub fn finish_frame(
@@ -261,30 +308,14 @@ impl Registry {
         viewports: &egui::OrderedViewportIdMap<egui::ViewportOutput>,
     ) -> Finished {
         let ppp = self.ppp();
+        // Commands the app sent to an immediate viewport ride the nested pass's FullOutput;
+        // collect stashed them. Apply those first, then the root frame's own commands.
+        for (id, command) in std::mem::take(&mut self.queued) {
+            self.apply_viewport_command(id, &command, ppp);
+        }
         for (id, output) in viewports {
-            let Some(child) = self.children.get_mut(id) else {
-                continue;
-            };
             for command in &output.commands {
-                match command {
-                    egui::ViewportCommand::Title(title) if child.title != *title => {
-                        child.title = title.clone();
-                        self.outbox.push(Command::Title {
-                            key: child.key,
-                            title: title.clone(),
-                        });
-                    }
-                    egui::ViewportCommand::InnerSize(size) => {
-                        let width = to_px(size.x, ppp, MIN_SIZE.x);
-                        let height = to_px(size.y, ppp, MIN_SIZE.y);
-                        self.outbox.push(Command::Resize {
-                            key: child.key,
-                            width,
-                            height,
-                        });
-                    }
-                    _ => {}
-                }
+                self.apply_viewport_command(*id, command, ppp);
             }
         }
         let gone: Vec<ViewportId> = self

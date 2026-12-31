@@ -1,5 +1,5 @@
 diff --git a/upstream/photocraft/crates/raster/src/memory/system.rs b/upstream/photocraft/crates/raster/src/memory/system.rs
-index 7b4151f0a4fa0d05c7813e2082589b600190ddea..a878fcdd6595a45faf341ed5f1e710116c651ae3 100644
+index 98127eaff06decebff9806e06a70949361ff47b7..f6f8132ad1d0c9b91ae3a47217f223f2df187854 100644
 --- a/upstream/photocraft/crates/raster/src/memory/system.rs
 +++ b/upstream/photocraft/crates/raster/src/memory/system.rs
 @@ -5,6 +5,12 @@
@@ -15,7 +15,7 @@ index 7b4151f0a4fa0d05c7813e2082589b600190ddea..a878fcdd6595a45faf341ed5f1e71011
  //! - Windows: `GlobalMemoryStatusEx` available physical memory and commit headroom.
  //! - macOS: the reclaimable pool from the VM counters (free, file-backed, purgeable).
  //! - Elsewhere (including the web): unknown.
-@@ -35,7 +41,11 @@ impl SystemMemory {
+@@ -40,7 +46,11 @@ impl SystemMemory {
  
  /// Measures [`SystemMemory`] from the platform provider.
  pub fn current() -> SystemMemory {
@@ -28,7 +28,7 @@ index 7b4151f0a4fa0d05c7813e2082589b600190ddea..a878fcdd6595a45faf341ed5f1e71011
      {
          linux::snapshot()
      }
-@@ -55,10 +65,15 @@ pub fn current() -> SystemMemory {
+@@ -60,10 +70,15 @@ pub fn current() -> SystemMemory {
  
  /// Bytes this process can still use without running out, counting free swap, or `None` where
  /// that isn't known. On Linux: [`current`]'s available RAM plus free swap (both capped by the
@@ -47,7 +47,7 @@ index 7b4151f0a4fa0d05c7813e2082589b600190ddea..a878fcdd6595a45faf341ed5f1e71011
      {
          linux::available()
      }
-@@ -68,10 +83,89 @@ pub fn available_with_swap() -> Option<u64> {
+@@ -73,12 +88,124 @@ pub fn available_with_swap() -> Option<u64> {
      }
  }
  
@@ -82,6 +82,9 @@ index 7b4151f0a4fa0d05c7813e2082589b600190ddea..a878fcdd6595a45faf341ed5f1e71011
 +        swap_free: Some(0),
 +        commit_headroom: None,
 +        constraint_unreadable: false,
++        // v0.25.0 added this field upstream: the OHOS sandbox hides the cgroup
++        // hierarchy, so there is no readable constraint to report (same as UNKNOWN).
++        cgroup_limit: None,
 +    }
 +}
 +
@@ -126,20 +129,53 @@ index 7b4151f0a4fa0d05c7813e2082589b600190ddea..a878fcdd6595a45faf341ed5f1e71011
 +    matches!(best.map(|(_, f)| f).as_deref(), Some("tmpfs") | Some("ramfs"))
 +}
 +
++/// Decodes mountinfo/mount-path octal escapes (`\040` space, `\011` tab, `\134` backslash).
++/// OHOS-native copy of `linux::unescape`: drives.rs asks for this under
++/// `#[cfg(target_os = "linux")]`, which OHOS satisfies, while the `linux` module itself
++/// stays excluded there (see the gate below). Same self-contained-answer pattern as
++/// [`memory_backed_in`].
++#[cfg(target_env = "ohos")]
++pub(crate) fn unescape_mount_path(value: &str) -> String {
++    let bytes = value.as_bytes();
++    let mut out = Vec::with_capacity(bytes.len());
++    let mut index = 0;
++    while let Some(&byte) = bytes.get(index) {
++        if byte == b'\\'
++            && let Some(digits) = bytes.get(index + 1..index + 4)
++        {
++            let code = digits.iter().try_fold(0u32, |acc, digit| {
++                let value = digit.checked_sub(b'0')?;
++                (value < 8).then_some(acc * 8 + u32::from(value))
++            });
++            if let Some(byte) = code.and_then(|code| u8::try_from(code).ok()) {
++                out.push(byte);
++                index += 4;
++                continue;
++            }
++        }
++        out.push(byte);
++        index += 1;
++    }
++    String::from_utf8_lossy(&out).into_owned()
++}
++
 +// OpenHarmony reports target_os="linux" but its cgroup layout is not a Linux cgroup
 +// hierarchy an app can read (see the OHOS provider above). Excluding this module keeps the
 +// generic v1/v2 walk out of OHOS builds entirely: it would otherwise be dead code there.
-+// The one symbol OHOS still needs from it (`memory_backed_in`) has an OHOS-native answer
-+// above, so the exclusion stays.
++// The two symbols OHOS still needs from it (`memory_backed_in`, `unescape_mount_path`) have
++// OHOS-native answers above, so the exclusion stays.
 +#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
  pub use linux::memory_backed_in;
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ pub(crate) use linux::unescape as unescape_mount_path;
  
 -#[cfg(target_os = "linux")]
 +#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
  pub(super) mod linux {
      use super::SystemMemory;
      use std::path::{Path, PathBuf};
-@@ -1411,4 +1505,27 @@ mod tests {
+@@ -1461,4 +1588,27 @@ mod tests {
              assert_eq!(limits, linux::CgroupLimits::Unreadable);
          }
      }

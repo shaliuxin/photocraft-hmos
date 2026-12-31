@@ -1,5 +1,25 @@
+diff --git a/upstream/photocraft/Cargo.lock b/upstream/photocraft/Cargo.lock
+index ceb2b856ef16901e0bc0beb95bcd317110789bce..1f2740a99b7d4e2fc84d650b36bdd878f6e1517b 100644
+--- a/upstream/photocraft/Cargo.lock
++++ b/upstream/photocraft/Cargo.lock
+@@ -7602,6 +7602,7 @@ dependencies = [
+  "craft-xml",
+  "eframe",
+  "egui",
++ "egui-wgpu",
+  "egui_extras",
+  "egui_kittest",
+  "log",
+@@ -7634,6 +7635,7 @@ dependencies = [
+  "unicode-normalization",
+  "wat",
+  "web-time",
++ "wgpu",
+  "winsafe",
+  "x11rb",
+ ]
 diff --git a/upstream/photocraft/crates/ui-egui/Cargo.toml b/upstream/photocraft/crates/ui-egui/Cargo.toml
-index d15d2ca8d5a3e0b670691b41bf83310d9ea3d108..8304dad408e70709da65a8c72089cd0f417b7259 100644
+index 4522401bd77905d2746ffb586c3cb620b5802fb5..8b8283c497e9f7eeb00622976b98e0eafc4caacb 100644
 --- a/upstream/photocraft/crates/ui-egui/Cargo.toml
 +++ b/upstream/photocraft/crates/ui-egui/Cargo.toml
 @@ -4,15 +4,24 @@ version.workspace = true
@@ -28,9 +48,9 @@ index d15d2ca8d5a3e0b670691b41bf83310d9ea3d108..8304dad408e70709da65a8c72089cd0f
 +workspace = true
 +
  [dependencies]
- chrono = { workspace = true }
+ chrono = { workspace = true, features = ["clock"] }
  craft-print = { workspace = true }
-@@ -45,7 +54,12 @@ craft-psd = { workspace = true }
+@@ -49,7 +58,12 @@ craft-psd = { workspace = true }
  # here so this crate builds on its own (`cargo test -p photocraft-ui-egui`) and in the browser build.
  egui = { workspace = true, features = ["serde"] }
  egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
@@ -44,7 +64,7 @@ index d15d2ca8d5a3e0b670691b41bf83310d9ea3d108..8304dad408e70709da65a8c72089cd0f
  rustc-hash = { workspace = true }
  serde = { workspace = true }
  serde_json = { workspace = true }
-@@ -61,8 +75,10 @@ web-time = { workspace = true }
+@@ -65,8 +79,10 @@ web-time = { workspace = true }
  [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
  # `FilePanels::pump_with`: rfd's folder picker and file paths exist on native only. Agents in the
  # open window (`craft::automation::agents`: the link, the launcher's switch, the Agents page) too.
@@ -57,18 +77,18 @@ index d15d2ca8d5a3e0b670691b41bf83310d9ea3d108..8304dad408e70709da65a8c72089cd0f
  # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
  sys-locale = "=0.3.2"
 diff --git a/upstream/photocraft/crates/ui-egui/src/app.rs b/upstream/photocraft/crates/ui-egui/src/app.rs
-index 29e37574a1f0e04cdc8aaaa19e2292851a52c8b5..d12059a6fed75ea6ad607ac0aae09918146eb9b1 100644
+index 4fe969f0bdcf45626bb48970c422a8a9c10ace1d..d64f9a09c545190ef9cb03b109b1ac0eb298ad0c 100644
 --- a/upstream/photocraft/crates/ui-egui/src/app.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/app.rs
-@@ -17,6 +17,7 @@ pub(crate) use files::ensure_memory_to_save;
- mod frame;
+@@ -18,6 +18,7 @@ mod frame;
  pub(crate) mod framework;
  mod gpu;
+ pub(crate) mod other_files;
 +mod host;
  mod prefs;
  mod targets;
  pub(crate) mod thumbs;
-@@ -106,6 +107,8 @@ impl PhotocraftApp {
+@@ -130,6 +131,8 @@ impl PhotocraftApp {
              frame: 0,
              notices_live: notices::Live::default(),
              low_memory: crate::memory_warning::Watch::default(),
@@ -77,7 +97,16 @@ index 29e37574a1f0e04cdc8aaaa19e2292851a52c8b5..d12059a6fed75ea6ad607ac0aae09918
              last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
              last_canvas_layer: egui::LayerId::background(),
              document_arrange_area: None,
-@@ -292,6 +295,10 @@ impl PhotocraftApp {
+@@ -314,6 +317,8 @@ impl PhotocraftApp {
+             autosave: craft::platform::autosave::Autosave::new(None),
+             // The feed the runtime was installed with: each pointer the canvas takes carries the pen's reading.
+             stylus: stylus::Stylus::over(pen_feed),
++            touch_nav: false,
++            touch_nav_owned: false,
+             background_jobs: false,
+             min_frame_ms: None,
+             last_frame_start_ms: 0.0,
+@@ -349,6 +354,10 @@ impl PhotocraftApp {
      }
  }
  
@@ -87,24 +116,26 @@ index 29e37574a1f0e04cdc8aaaa19e2292851a52c8b5..d12059a6fed75ea6ad607ac0aae09918
 +#[cfg(feature = "eframe-host")]
  impl eframe::App for PhotocraftApp {
      fn on_exit(&mut self) {
-         if let Err(err) = tool_memory::save_on_exit(self) {
-@@ -315,7 +322,7 @@ impl eframe::App for PhotocraftApp {
-     }
+         #[cfg(not(target_arch = "wasm32"))]
+@@ -382,7 +391,7 @@ impl eframe::App for PhotocraftApp {
  
      fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+         crate::haptics::apply_preference(self);
 -        self.logic_frame(ctx, frame);
 +        self.logic_frame(ctx, Some(frame));
      }
  
      /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.
-@@ -368,12 +375,13 @@ impl eframe::App for PhotocraftApp {
-             self.ui.status = error;
-             self.ui.status_error = true;
-         }
+@@ -470,7 +479,7 @@ impl eframe::App for PhotocraftApp {
+         let integrity = photocraft_raster::spill::check_integrity();
+         let last_error = photocraft_raster::spill::last_error();
+         show_scratch_status(&mut self.ui, &mut self.shown_scratch_error, &mut self.blocked_scratch_status, integrity, last_error);
 -        self.ui_frame(ui, frame);
 +        self.ui_frame(ui, Some(frame));
+         crate::menus::forget_clipboard_kinds_after_copy(self);
      }
  }
+@@ -517,6 +526,7 @@ pub(crate) fn show_scratch_status(
  
  /// The boxed app is what the test harness holds: the 85 KiB app lives in one heap allocation, not in
  /// every frame between the test and the harness's first pass.
@@ -113,11 +144,11 @@ index 29e37574a1f0e04cdc8aaaa19e2292851a52c8b5..d12059a6fed75ea6ad607ac0aae09918
      fn on_exit(&mut self) {
          (**self).on_exit();
 diff --git a/upstream/photocraft/crates/ui-egui/src/app/frame.rs b/upstream/photocraft/crates/ui-egui/src/app/frame.rs
-index 6cb562bdb04b39f9884afcf4b6320b886af82d53..54a404b36f0b9faac24e893a2dc7fa8dddc79a20 100644
+index e93c5045227fc23328907c341df087c8d46acc6b..0168031444854bbacaa6671010a658cb4fa5c53f 100644
 --- a/upstream/photocraft/crates/ui-egui/src/app/frame.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/app/frame.rs
-@@ -51,8 +51,9 @@ impl PhotocraftApp {
-         !opening && self.ui.chrome.shows_home(n, self.session.prefs().general.auto_show_home_screen)
+@@ -55,8 +55,9 @@ impl PhotocraftApp {
+         !opening && self.ui.chrome.shows_home(n, self.session.documents_generation(), self.session.prefs().general.auto_show_home_screen)
      }
  
 -    /// Shared logic body. A wrapping host owns the final reset tail after its own work.
@@ -128,26 +159,26 @@ index 6cb562bdb04b39f9884afcf4b6320b886af82d53..54a404b36f0b9faac24e893a2dc7fa8d
          self.cap_frame_rate();
          // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
          // automation client here too.
-@@ -103,7 +104,7 @@ impl PhotocraftApp {
+@@ -122,7 +123,7 @@ impl PhotocraftApp {
          updates_ui::tick(self);
          #[cfg(not(target_arch = "wasm32"))]
          crate::text::installed_fonts::tick(self, ctx);
 -        monitor_status::poll_frame(self, ctx, frame);
 +        monitor_status::poll_frame(self, ctx, parent);
          // Control requests and persisted preferences can change the language in this frame.
-         i18n::sync_context(ctx, &self.session.prefs().interface.language);
+         crate::theme::sync_language(ctx, &self.session.prefs().interface.language);
          // The runtime's close path, which asks PhotoCraft when the window was asked to close.
-@@ -156,7 +157,7 @@ impl PhotocraftApp {
+@@ -178,7 +179,7 @@ impl PhotocraftApp {
      }
  
      /// Shared UI body.
 -    pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
 +    pub fn ui_frame(&mut self, ui: &mut egui::Ui, parent: Option<&crate::file_dialog::ParentFrame>) {
          let ctx = ui.ctx().clone();
-         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
-         // only this phase counts toward settling.
-@@ -167,7 +168,15 @@ impl PhotocraftApp {
-         self.hover_layer = None;
+         // What the logic tick left of a type edit, for the input of every window this pass shows (#28596).
+         type_tool::note_text_edit_open(self, &ctx);
+@@ -191,7 +192,15 @@ impl PhotocraftApp {
+         self.automation_input = WindowHost::of(&ctx).injected_pass();
          i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
          let t0 = gpu_canvas::now_ms();
 -        self.perf.stage.ui_start(t0, frame.info().cpu_usage);
@@ -163,7 +194,7 @@ index 6cb562bdb04b39f9884afcf4b6320b886af82d53..54a404b36f0b9faac24e893a2dc7fa8d
          // A software adapter or CPU mode chosen at startup is every document's reason.
          crate::render_path::frame(self);
          // Every frame that started its stage record closes it, whichever way `ui_body` returns.
-@@ -204,8 +213,10 @@ impl PhotocraftApp {
+@@ -228,8 +237,10 @@ impl PhotocraftApp {
          // answers first, then the dialog's reply is applied once for the pass. The framework's
          // dialog service delivers every reply, the web's async completion included.
          // PLAN: `pump_files` is written by top-w28 (and `Services::files` by dialogs-w59); it does not exist yet.
@@ -176,8 +207,19 @@ index 6cb562bdb04b39f9884afcf4b6320b886af82d53..54a404b36f0b9faac24e893a2dc7fa8d
          self.poll_file_dialog();
          // Issue any due `ui.screenshot` now that this pass's state is settled: a queued request
          // that has waited its passes and animation delay captures exactly this frame.
+@@ -242,6 +253,10 @@ impl PhotocraftApp {
+     /// The frame's UI, between `ui_start` and `finish_frame`.
+     fn ui_body(&mut self, ui: &mut egui::Ui) {
+         let ctx = ui.ctx().clone();
++        // Two-or-more-finger canvas navigation (touch_nav): judge this frame's contacts before the
++        // canvas widget runs, so a staggered second finger flags its owned stroke for commit
++        // (`touch_nav_owned`) before the framework's cancel of the provisional tool arrives.
++        crate::touch_nav::update(self, &ctx);
+         let home_escape_blocked = canvas::start_screen::home_escape_blocked(self, &ctx);
+         // The open dialogs before this pass's synthetic input reaches them, so only those it opens
+         // or edits are marked as automation-driven (a user's dialog it leaves alone keeps its
 diff --git a/upstream/photocraft/crates/ui-egui/src/app/gpu.rs b/upstream/photocraft/crates/ui-egui/src/app/gpu.rs
-index b38536ab6b8b0283d88343ab3c2d22ec80d5387d..406920f060b17f0a41e69a113b2ce3dd4dea3669 100644
+index d7f452762c6b05eb8ada9b2f2afbf4949e9760c3..dc5f1f70105bdcbe16da855afd5ee34b497ce136 100644
 --- a/upstream/photocraft/crates/ui-egui/src/app/gpu.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/app/gpu.rs
 @@ -3,7 +3,7 @@ use super::{PhotocraftApp, gpu_canvas, gpu_status};
@@ -187,9 +229,9 @@ index b38536ab6b8b0283d88343ab3c2d22ec80d5387d..406920f060b17f0a41e69a113b2ce3dd
 -    pub fn set_wgpu(&mut self, rs: eframe::egui_wgpu::RenderState) {
 +    pub fn set_wgpu(&mut self, rs: egui_wgpu::RenderState) {
          // Preferences › Performance › cache tile size (PHOTOCRAFT_GPU_TILE still overrides).
-         let tile = self.session.prefs().performance.cache_tile_size;
+         let tile = self.session.prefs().performance.cache_tile_size.tile_side();
          // Escaped driver/setup panics must leave the session and CPU canvas alive.
-@@ -120,7 +120,7 @@ impl PhotocraftApp {
+@@ -119,7 +119,7 @@ impl PhotocraftApp {
  
      /// Watch the device the window draws with when the GPU canvas doesn't (the CPU canvas), so
      /// its loss is handled like the GPU canvas's (see `gpu_status::check_window`).
@@ -200,10 +242,10 @@ index b38536ab6b8b0283d88343ab3c2d22ec80d5387d..406920f060b17f0a41e69a113b2ce3dd
  
 diff --git a/upstream/photocraft/crates/ui-egui/src/app/host.rs b/upstream/photocraft/crates/ui-egui/src/app/host.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..38758ce91e7a9e947eae399ae0f150138739631e
+index 0000000000000000000000000000000000000000..15a5aa60a931aeb7abbeba14e75d77e0b1cc9da9
 --- /dev/null
 +++ b/upstream/photocraft/crates/ui-egui/src/app/host.rs
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,76 @@
 +//! The frame a host that is not eframe drives.
 +//!
 +//! On the desktop eframe owns the window: its event loop delivers the input, and each pass is
@@ -240,7 +282,12 @@ index 0000000000000000000000000000000000000000..38758ce91e7a9e947eae399ae0f15013
 +        }
 +        // Native menu clicks become the commands they fire (see `native_menu`).
 +        native_menu::poll(self, ctx);
-+        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
++        // A paste the performance report held back must not come back with its key's release
++        // (same gate the desktop's `raw_input_hook` runs); v0.25.0 gave `clipboard_keys` its
++        // fourth argument, the text reader the type-edit paste consults (#18254).
++        if !shortcuts::measuring(self) {
++            shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input, &mut shortcuts::services_text_reader(&mut self.services));
++        }
 +        #[cfg(not(target_arch = "wasm32"))]
 +        self.withdraw_stale_input(ctx);
 +        // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
@@ -277,10 +324,10 @@ index 0000000000000000000000000000000000000000..38758ce91e7a9e947eae399ae0f15013
 +}
 \ No newline at end of file
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs b/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs
-index a3caa9865bb3776d126a6cf8d0f2204fd4083201..9a04a7bb072c24a12875762d2b8f00eb10d0d997 100644
+index a059d3ed7e3d4c877404b1ef0ce1ea67c897c02d..bbfa56b79606f836f4e488812e7cbd17083d3768 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas/background_redraw.rs
-@@ -138,7 +138,7 @@ pub(crate) struct Redraw {
+@@ -150,7 +150,7 @@ pub(crate) struct Redraw {
      doc: Arc<Document>,
      display: u64,
      text_gamma: u32,
@@ -289,7 +336,7 @@ index a3caa9865bb3776d126a6cf8d0f2204fd4083201..9a04a7bb072c24a12875762d2b8f00eb
      /// Uploaded blocks of `doc` kept for [`Kept`] (empty once over `cap`), and their bytes.
      collected: Vec<Option<Vec<u8>>>,
      collected_bytes: u64,
-@@ -182,7 +182,7 @@ pub(crate) struct Kept {
+@@ -194,7 +194,7 @@ pub(crate) struct Kept {
      id: DocId,
      display: u64,
      text_gamma: u32,
@@ -298,7 +345,7 @@ index a3caa9865bb3776d126a6cf8d0f2204fd4083201..9a04a7bb072c24a12875762d2b8f00eb
      blocks: Vec<Rect>,
      texels: Vec<Vec<u8>>,
      bytes: u64,
-@@ -194,7 +194,7 @@ impl Kept {
+@@ -206,7 +206,7 @@ impl Kept {
      /// else it holds), so a stale composite can't come back; Arc-shared tiles compare without
      /// reading their pixels. Besides the document, the display transform and the text gamma
      /// ([`text_gamma`]) decide the texels.
@@ -307,7 +354,7 @@ index a3caa9865bb3776d126a6cf8d0f2204fd4083201..9a04a7bb072c24a12875762d2b8f00eb
          self.display == display
              && self.text_gamma == text_gamma
              && self.format == format
-@@ -213,7 +213,7 @@ pub(crate) struct KeptComposites {
+@@ -225,7 +225,7 @@ pub(crate) struct KeptComposites {
  
  impl KeptComposites {
      /// The kept redraw of exactly this state, now the newest.
@@ -316,16 +363,16 @@ index a3caa9865bb3776d126a6cf8d0f2204fd4083201..9a04a7bb072c24a12875762d2b8f00eb
          let i = self.entries.iter().position(|k| k.matches(doc, display, text_gamma, format, blocks))?;
          let k = self.entries.remove(i)?;
          self.entries.push_front(k);
-@@ -679,7 +679,7 @@ struct Spawn {
+@@ -726,7 +726,7 @@ struct Spawn {
      display: Option<Arc<CanvasDisplay>>,
      display_key: u64,
      text_gamma: u32,
 -    format: eframe::wgpu::TextureFormat,
 +    format: wgpu::TextureFormat,
      visible: Rect,
-     blocks: Vec<Rect>,
-     pending: Vec<bool>,
-@@ -781,7 +781,7 @@ fn draw(
+     /// [`Redraw::damaged`].
+     damaged: Rect,
+@@ -844,7 +844,7 @@ fn draw(
      doc: &Document,
      display: Option<&CanvasDisplay>,
      prefix: &photocraft_compose::PrefixCache,
@@ -335,10 +382,10 @@ index a3caa9865bb3776d126a6cf8d0f2204fd4083201..9a04a7bb072c24a12875762d2b8f00eb
      blocks: &[Rect],
      todo: &[usize],
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs b/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs
-index ff9f162404422e780d6bf13d2c5975c21cae2eb9..afb5132a8de7527c9b3a39f4f1f9ebf481947c5d 100644
+index 5c26da6ecebd13f270ad5875376f894d566e09e4..96c83ee78feb4831ded0d68153a9e1b092ae7ec4 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas.rs
-@@ -26,8 +26,8 @@ use std::collections::HashMap;
+@@ -28,8 +28,8 @@ use std::collections::HashMap;
  use std::num::NonZeroU64;
  use std::sync::atomic::Ordering;
  
@@ -350,50 +397,63 @@ index ff9f162404422e780d6bf13d2c5975c21cae2eb9..afb5132a8de7527c9b3a39f4f1f9ebf4
  use crate::render_path::CpuReason;
  
 diff --git a/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas/compositor_build.rs b/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas/compositor_build.rs
-index 5e280a05afbb763f4664a29eaacef971592aca17..d095ba9ecd99bc538fb9fcc26027927bfbe8aa2b 100644
+index 7ab9632efd364679ae358be46c4040a6209f3ff0..c28bb94cf26ee78bec5238e4cae05d8600455c91 100644
 --- a/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas/compositor_build.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/canvas/gpu_canvas/compositor_build.rs
-@@ -15,7 +15,7 @@ pub(super) type Slot = Arc<Mutex<BuildState>>;
- pub(super) type Completion = Arc<Mutex<Option<Result<(), (String, bool)>>>>;
+@@ -16,9 +16,9 @@ pub(super) type Completion = Arc<Mutex<Option<Result<(), (String, bool)>>>>;
  
  #[cfg(not(target_arch = "wasm32"))]
--pub(super) fn start(device: &eframe::wgpu::Device, format: eframe::wgpu::TextureFormat, ctx: &egui::Context, slot: &Slot, completion: &Completion) {
-+pub(super) fn start(device: &wgpu::Device, format: wgpu::TextureFormat, ctx: &egui::Context, slot: &Slot, completion: &Completion) {
-     let mut state = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-     if !matches!(*state, BuildState::NotStarted) {
-         return;
-diff --git a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs
-index c725ffa1658bb2cfe4e664d0edfdda8270dc735b..fd5b8f98726724b32a9992686b81b4b397cc486e 100644
---- a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_mask_group_tests.rs
-@@ -65,8 +65,8 @@ fn five_documents() -> (Box<PhotocraftApp>, egui::Context) {
- fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
-     let mut output = ctx.run_ui(Default::default(), |ui| {
-         let mut frame = eframe::Frame::_new_kittest();
--        app.logic_frame(ui.ctx(), &mut frame);
--        app.ui_frame(ui, &mut frame);
-+        app.logic_frame(ui.ctx(), Some(&mut frame));
-+        app.ui_frame(ui, Some(&mut frame));
-     });
-     output.textures_delta.clear();
- }
-diff --git a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs
-index 8e7192411a95b29885d52a6a842783fea968dc4d..58d4a02fe7f8434b42274725d576cedced2533a3 100644
---- a/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/dialogs/apply_image_source_document_tests.rs
-@@ -64,8 +64,8 @@ fn five_documents() -> (Box<PhotocraftApp>, egui::Context) {
- fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
-     let mut output = ctx.run_ui(Default::default(), |ui| {
-         let mut frame = eframe::Frame::_new_kittest();
--        app.logic_frame(ui.ctx(), &mut frame);
--        app.ui_frame(ui, &mut frame);
-+        app.logic_frame(ui.ctx(), Some(&mut frame));
-+        app.ui_frame(ui, Some(&mut frame));
-     });
-     output.textures_delta.clear();
- }
+ pub(super) fn start(
+-    device: &eframe::wgpu::Device,
+-    backend: eframe::wgpu::Backend,
+-    format: eframe::wgpu::TextureFormat,
++    device: &wgpu::Device,
++    backend: wgpu::Backend,
++    format: wgpu::TextureFormat,
+     ctx: &egui::Context,
+     slot: &Slot,
+     completion: &Completion,
+diff --git a/upstream/photocraft/crates/ui-egui/src/canvas/paint_tool.rs b/upstream/photocraft/crates/ui-egui/src/canvas/paint_tool.rs
+index 8e41380a9b305c641e15e93045441f82ce6e6f2d..3824b0e99f1aeee96a74801a1ccffef0c53472f8 100644
+--- a/upstream/photocraft/crates/ui-egui/src/canvas/paint_tool.rs
++++ b/upstream/photocraft/crates/ui-egui/src/canvas/paint_tool.rs
+@@ -984,6 +984,34 @@ impl CanvasTool for PaintTool<'_> {
+                         app.trail = None;
+                     }
+                 }
++                // A staggered second finger promoted the gesture to navigation while the first
++                // finger owned this stroke (`crate::touch_nav`): the host released the primary
++                // contact and the framework cancelled with Blur. Commit what was painted instead
++                // of dropping it, as the release ends it.
++                Some(mut stroke) if reason == CancelReason::Blur && app.touch_nav_owned => {
++                    app.touch_nav_owned = false;
++                    let background_connection = state.background_connection.take();
++                    if background_connection.is_none() {
++                        tap_at_peak_pressure(app, &mut stroke);
++                    }
++                    // The release adds the pointer's end point when the last move was too small for one.
++                    if let Some([x, y]) = stroke.pointer_at {
++                        let (x, y) = snap_aliased_tip(app, stroke.tool, stroke.history_params.as_ref(), x, y);
++                        if stroke.points.last().is_none_or(|p| p[0] != x || p[1] != y) {
++                            let pressure = stroke.points.last().map_or(1.0, |p| p[2]);
++                            stroke.points.push([x, y, pressure]);
++                            app.stylus.record_point();
++                        }
++                    }
++                    if let Some(line) = background_connection {
++                        stroke.connect(line);
++                    }
++                    crate::panels::region_versions::finish_stroke(app, stroke);
++                    // Healing still being computed keeps its trail until it lands.
++                    if crate::jobs_ui::healing_job(app).is_none() {
++                        app.trail = None;
++                    }
++                }
+                 stroke => {
+                     state.stroke = stroke;
+                     drop_stroke(app, state);
 diff --git a/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs b/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
-index bdb19d4a57ac61018fa6974bfa0bbbbd29063f2a..3457713494bb5ab562e585d3e46515a5ad7a0126 100644
+index 85849c8efe3783520b58351537d604699d04008b..982c6ca039e4b6aa7fc8a9ef8c0dcbba02a1b38a 100644
 --- a/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/dialogs/camera_raw_gpu.rs
 @@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -408,11 +468,26 @@ index bdb19d4a57ac61018fa6974bfa0bbbbd29063f2a..3457713494bb5ab562e585d3e46515a5
  use photocraft_algo::camera_raw::DevelopInputs;
  use photocraft_gpu::{CameraRawDevelop, DeviceHealth};
  
+diff --git a/upstream/photocraft/crates/ui-egui/src/dialogs/palette_screen_mode_tests.rs b/upstream/photocraft/crates/ui-egui/src/dialogs/palette_screen_mode_tests.rs
+index 68033f2b380bbcd58b29f577731dbc99c2c55fe4..d11ff2ebe245f7434eb683eb72d0a44ca45a0076 100644
+--- a/upstream/photocraft/crates/ui-egui/src/dialogs/palette_screen_mode_tests.rs
++++ b/upstream/photocraft/crates/ui-egui/src/dialogs/palette_screen_mode_tests.rs
+@@ -24,8 +24,8 @@ fn frame(app: &mut PhotocraftApp, ctx: &egui::Context, events: Vec<egui::Event>)
+     let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0)));
+     let mut output = ctx.run_ui(egui::RawInput { events, screen_rect, ..Default::default() }, |ui| {
+         let mut frame = eframe::Frame::_new_kittest();
+-        app.logic_frame(ui.ctx(), &mut frame);
+-        app.ui_frame(ui, &mut frame);
++        app.logic_frame(ui.ctx(), Some(&mut frame));
++        app.ui_frame(ui, Some(&mut frame));
+     });
+     output.textures_delta.clear();
+     output.platform_output.accesskit_update.take()
 diff --git a/upstream/photocraft/crates/ui-egui/src/file_dialog.rs b/upstream/photocraft/crates/ui-egui/src/file_dialog.rs
-index cbc014657f713c306c7d0b49e79a2198195f1d0f..0371934821894184eb19e7ee6ee6b20fa1ad6508 100644
+index c603c842a2dd630f352210900aa44a875aa8e133..4c244181f2d61a35cd8aab686425ac5b617f91d9 100644
 --- a/upstream/photocraft/crates/ui-egui/src/file_dialog.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/file_dialog.rs
-@@ -78,6 +78,14 @@ impl FileDialogReply {
+@@ -85,6 +85,14 @@ impl FileDialogReply {
      }
  }
  
@@ -427,7 +502,7 @@ index cbc014657f713c306c7d0b49e79a2198195f1d0f..0371934821894184eb19e7ee6ee6b20f
  /// Show a web file dialog and return at once, answering through the reply when the user is done.
  #[cfg(target_arch = "wasm32")]
  pub type FileDialogFn = Box<dyn FnMut(FileDialogRequest, Option<&eframe::Frame>, FileDialogReply)>;
-@@ -518,7 +526,7 @@ impl PhotocraftApp {
+@@ -849,7 +857,7 @@ impl PhotocraftApp {
      /// input of its own to apply: the panels hold the only state. The Save extension policy comes
      /// from Preferences ▸ File Handling: lowercase an upper-case extension when that is on, and
      /// always add the suggested extension to a bare name (the format follows the extension).
@@ -436,8 +511,26 @@ index cbc014657f713c306c7d0b49e79a2198195f1d0f..0371934821894184eb19e7ee6ee6b20f
      pub(crate) fn pump_files(&mut self, parent: &eframe::Frame) {
          let policy = craft::dialogs::service::ExtensionPolicy {
              lowercase: self.session.prefs().file_handling.lowercase_extension,
+diff --git a/upstream/photocraft/crates/ui-egui/src/input/stylus.rs b/upstream/photocraft/crates/ui-egui/src/input/stylus.rs
+index 08a9981198af836959957c8239c8bb1206b9e8d4..b2d1a42aece4ef84c896160fa445769f8a268bbd 100644
+--- a/upstream/photocraft/crates/ui-egui/src/input/stylus.rs
++++ b/upstream/photocraft/crates/ui-egui/src/input/stylus.rs
+@@ -234,6 +234,13 @@ impl Stylus {
+             stroke_end_tap_pressure: None,
+         }
+     }
++
++    /// True while the platform feed carries a pen reading: the pen drives the tool, and the touch
++    /// navigation state machine (`crate::touch_nav`) stands down for it. Touch and mouse pointers
++    /// leave the feed empty, which is the same test the paint tool's cancel makes for `mouse`.
++    pub fn is_pen(&self) -> bool {
++        self.feed.get().is_some()
++    }
+ }
+ 
+ impl Stylus {
 diff --git a/upstream/photocraft/crates/ui-egui/src/lib.rs b/upstream/photocraft/crates/ui-egui/src/lib.rs
-index fdf98ca3e25efe42a38ed1a474036125c069d74c..2eaa12aa877f6c4c843c7a70dcac4a7560fa166e 100644
+index c70c0c5d9041549041c6b15b2acec079617837e4..b213cd0e77f4f582ebadeb67af139bf62499da62 100644
 --- a/upstream/photocraft/crates/ui-egui/src/lib.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/lib.rs
 @@ -11,7 +11,7 @@
@@ -449,21 +542,30 @@ index fdf98ca3e25efe42a38ed1a474036125c069d74c..2eaa12aa877f6c4c843c7a70dcac4a75
  pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
      icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.photocraft.png")),
      accent: Some([0x2f, 0x7b, 0xf5]),
-@@ -256,9 +256,12 @@ pub use services::{
+@@ -149,6 +149,7 @@ mod smart_svg_ui;
+ mod smart_svg_ui;
+ mod text;
+ mod tools;
++pub(crate) mod touch_nav;
+ mod view_pixel_aspect_correction_note;
+ 
+ pub(crate) use app::adjustment_layer_active;
+@@ -305,10 +306,13 @@ pub use services::{
      AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
-     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
-     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
--    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
-+    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
-     WindowFrameFn, WriteFn,
+     CommandDownFn, CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource,
+     FileStamp, FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn,
+-    PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn,
++    PlaceInbox, PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SystemThemeFn,
+     TabletPollFn, TrashFn, TypeClipboard, WindowFrameFn, WriteFn,
  };
+ pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
 +/// eframe's storage carries the window state; only the desktop host that owns an eframe window saves one.
 +#[cfg(feature = "eframe-host")]
 +pub use services::SaveWindowFn;
  pub(crate) use services::{opaque_layer, saves_flat_in_place};
  pub use text::cjk_fonts;
  pub use text::direction;
-@@ -450,6 +453,15 @@ pub struct PhotocraftApp {
+@@ -556,6 +560,15 @@ pub struct PhotocraftApp {
      pub(crate) notices_live: notices::Live,
      /// The low-memory warning's schedule and state (`memory_warning`).
      pub(crate) low_memory: memory_warning::Watch,
@@ -479,7 +581,7 @@ index fdf98ca3e25efe42a38ed1a474036125c069d74c..2eaa12aa877f6c4c843c7a70dcac4a75
      /// Screen rect of the main canvas last frame (for overlays and the navigator).
      pub last_canvas_rect: egui::Rect,
      /// The egui layer the main canvas was drawn on last frame: preset drops target it.
-@@ -725,7 +737,7 @@ pub struct PhotocraftApp {
+@@ -901,7 +914,7 @@ pub struct PhotocraftApp {
      gpu: Option<gpu_canvas::GpuCanvas>,
      /// The device the window itself draws with, and its health flag: the GPU canvas's, or one
      /// watched for the CPU canvas (see `gpu_status::check_window`).
@@ -488,7 +590,7 @@ index fdf98ca3e25efe42a38ed1a474036125c069d74c..2eaa12aa877f6c4c843c7a70dcac4a75
      /// That device was lost: frames draw nothing and the app closes once its work is saved (#3438).
      window_lost: bool,
      /// When (in `egui::InputState::time`) to try saving unsaved work for recovery again after a
-@@ -737,7 +749,7 @@ pub struct PhotocraftApp {
+@@ -913,7 +926,7 @@ pub struct PhotocraftApp {
      gpu_panic_attempts: u32,
      /// The render state the GPU canvas was built on, kept after it is dropped so Retry GPU can
      /// build a new one on the same device (see `gpu_status::choose_recovery`, #6577).
@@ -497,23 +599,22 @@ index fdf98ca3e25efe42a38ed1a474036125c069d74c..2eaa12aa877f6c4c843c7a70dcac4a75
      /// Why the GPU canvas was dropped (see `gpu_status::fall_back`).
      gpu_fault: Option<photocraft_gpu::Fault>,
      /// Out-of-memory errors this session after which the GPU canvas was rebuilt by itself (#6564).
-diff --git a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs
-index 27432203d952ca5f6cdf8a4e8e57dd838319bce2..d634a4e6674b71ea6bc682fbef1d43629269e604 100644
---- a/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs
-+++ b/upstream/photocraft/crates/ui-egui/src/menus/view_cmds/batch_ok_validation_tests.rs
-@@ -30,8 +30,8 @@ fn batch(input: &str, output: &str) -> (Box<PhotocraftApp>, egui::Context, Dialo
-     let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == want).expect("the dialog is open");
-     let mut output_frame = ctx.run_ui(Default::default(), |ui| {
-         let mut frame = eframe::Frame::_new_kittest();
--        app.logic_frame(ui.ctx(), &mut frame);
--        app.ui_frame(ui, &mut frame);
-+        app.logic_frame(ui.ctx(), Some(&mut frame));
-+        app.ui_frame(ui, Some(&mut frame));
-     });
-     output_frame.textures_delta.clear();
-     set(&mut app, &ctx, id, "input", json!(input));
+@@ -972,6 +985,13 @@ pub struct PhotocraftApp {
+     pub(crate) tiff_remembered: tiff_options_ui::Remembered,
+     /// Pen pressure/tilt from the platform (see `stylus`).
+     pub stylus: stylus::Stylus,
++    /// Two-or-more-finger navigation latch (see `touch_nav`): held while any finger of a
++    /// promoting gesture is still down.
++    pub(crate) touch_nav: bool,
++    /// One-shot flag `touch_nav` sets when a staggered second finger promotes a stroke the first
++    /// finger owns; the paint tool's cancel consumes it to commit that stroke instead of dropping
++    /// it (see `touch_nav`).
++    pub(crate) touch_nav_owned: bool,
+     /// Run long commands and file opens as background jobs with progress and Cancel (#210; see
+     /// `jobs_ui`). The desktop app turns it on; off (the default), everything runs inline as
+     /// before, which tests and scripts rely on.
 diff --git a/upstream/photocraft/crates/ui-egui/src/monitor_status.rs b/upstream/photocraft/crates/ui-egui/src/monitor_status.rs
-index ad5c93c2847b58363bc54968424ac6c6e027abc4..052d5297fb518a1fb3cae7911139dc847e3df082 100644
+index 829198b37a63d32226bde75f61e0f3a39a32df41..a877f93f95c0c6231285ab6ce9b5f2e5c858c873 100644
 --- a/upstream/photocraft/crates/ui-egui/src/monitor_status.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/monitor_status.rs
 @@ -86,14 +86,19 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -541,6 +642,36 @@ index ad5c93c2847b58363bc54968424ac6c6e027abc4..052d5297fb518a1fb3cae7911139dc84
      poll(app, ctx);
  }
  
+diff --git a/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_set_action_tests.rs b/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_set_action_tests.rs
+index 4b5b6ce22221d7c78f06214e0427055b9acecc49..8c04d5093cc8c5d2a3f18b19e397a4109cd39fe0 100644
+--- a/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_set_action_tests.rs
++++ b/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_set_action_tests.rs
+@@ -32,8 +32,8 @@ fn push(app: &mut PhotocraftApp, name: &str, set: Option<&str>, steps: Vec<(&'st
+ fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
+     let mut output = ctx.run_ui(Default::default(), |ui| {
+         let mut f = eframe::Frame::_new_kittest();
+-        app.logic_frame(ui.ctx(), &mut f);
+-        app.ui_frame(ui, &mut f);
++        app.logic_frame(ui.ctx(), Some(&mut f));
++        app.ui_frame(ui, Some(&mut f));
+     });
+     output.textures_delta.clear();
+ }
+diff --git a/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_step_memory_tests.rs b/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_step_memory_tests.rs
+index d6d3e51de5857ea56be5cabc5e0e8b3c50aa7ba0..3dd498555455cf0233031a57304d1b082e6bf553 100644
+--- a/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_step_memory_tests.rs
++++ b/upstream/photocraft/crates/ui-egui/src/panels/actions/batch_step_memory_tests.rs
+@@ -12,8 +12,8 @@ const BATCH: &str = "file.automate.batch";
+ fn frame(app: &mut PhotocraftApp, ctx: &egui::Context) {
+     let mut output = ctx.run_ui(Default::default(), |ui| {
+         let mut f = eframe::Frame::_new_kittest();
+-        app.logic_frame(ui.ctx(), &mut f);
+-        app.ui_frame(ui, &mut f);
++        app.logic_frame(ui.ctx(), Some(&mut f));
++        app.ui_frame(ui, Some(&mut f));
+     });
+     output.textures_delta.clear();
+ }
 diff --git a/upstream/photocraft/crates/ui-egui/src/texel_guard.rs b/upstream/photocraft/crates/ui-egui/src/texel_guard.rs
 index 28bca7c55b7e04462d879832cf0be32ba6040bd9..07c4cb1a897b12fe8dfab7990b5fe98175b52c47 100644
 --- a/upstream/photocraft/crates/ui-egui/src/texel_guard.rs
@@ -555,7 +686,7 @@ index 28bca7c55b7e04462d879832cf0be32ba6040bd9..07c4cb1a897b12fe8dfab7990b5fe981
  
  /// What a fully transparent texel is uploaded as.
 diff --git a/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs b/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs
-index 1cc8554f7121760720f1216fb68ef068c0678f33..56e4061f6349894a43a0be8bbfbb0f02cf4b1950 100644
+index e4d5eea299ceda0621356788dc89da9904b578b6..551446a358df1932557d709c8a9b2d9f0c97ebea 100644
 --- a/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/tools/type_tool/commit_tests.rs
 @@ -53,8 +53,8 @@ pub(super) fn frames(app: Box<PhotocraftApp>, events: Vec<egui::Event>) -> Box<P
@@ -569,11 +700,294 @@ index 1cc8554f7121760720f1216fb68ef068c0678f33..56e4061f6349894a43a0be8bbfbb0f02
          },
          app,
      );
+diff --git a/upstream/photocraft/crates/ui-egui/src/touch_nav.rs b/upstream/photocraft/crates/ui-egui/src/touch_nav.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8314d0a89f24e4449a2a4789dd298fd8cf15523c
+--- /dev/null
++++ b/upstream/photocraft/crates/ui-egui/src/touch_nav.rs
+@@ -0,0 +1,276 @@
++//! Two-or-more-finger canvas navigation.
++//!
++//! Fingers placed together on the canvas select pan and pinch-zoom until all fingers lift.
++//! A second finger can promote an owned live stroke to navigation; the points received so far are
++//! committed before the stroke is cut off. Pinch zoom and centroid pan themselves are applied by
++//! the craft framework's canvas (egui's multi-touch state), not here.
++//!
++//! A grace after a lone Touch Start lets the first finger use its tool immediately while leaving a
++//! window in which a staggered second finger can promote the gesture to navigation. The window
++//! stays open while that first finger is stationary; moving it starts the short timeout. If
++//! promotion happens, the flag [`PhotocraftApp::touch_nav_owned`] asks the paint tool's cancel to
++//! commit the provisional stroke; if the first finger lifts first, its normal release commits it.
++//!
++//! This is the restored touch navigation state machine. The tree replacement of 2026-11-02 deleted
++//! it together with the machinery the eframe-web backend needed; what the OHOS host still needs of
++//! it is the grace/ownership core, which this file keeps. What was deliberately *not* restored, and
++//! where those jobs live now:
++//!
++//! - `Origins`/`eligible` (both fingers must start on the canvas's unobstructed surface): origin
++//!   filtering is the craft framework canvas's job now; a gesture that starts on a panel or dialog
++//!   never acquires the canvas there.
++//! - `normalize_pointer`/`PointerContacts`/`tools_suppressed`: the eframe-web backend's
++//!   compatibility Primary press/release rewriting. The OHOS host does not go through that backend;
++//!   its own input pipeline releases the primary contact when a second finger lands
++//!   (`native/rust/src/input.rs`), and the framework then cancels the tool with the fallback
++//!   `CancelReason::Blur`, which `touch_nav_owned` turns into the commit a staggered pinch owes.
++//! - `pan_delta`: the craft framework canvas pans on its own multi-touch state.
++//! - the `block_finger_input` one-finger-pan branch: the preference it read is gone with the old
++//!   tree.
++
++use egui::{Context, Event, Id, Pos2, TouchPhase};
++
++use crate::PhotocraftApp;
++
++/// Time to distinguish a staggered pinch from a single-finger tool, independent of frame rate.
++const PINCH_GRACE_SECONDS: f64 = 0.05;
++/// Ignore small contact jitter while deciding whether the first finger has moved.
++const PINCH_GRACE_MOVE_THRESHOLD: f32 = 2.0;
++
++#[derive(Clone, Copy, Default)]
++struct Grace {
++    /// The first contact's position while it is waiting for a possible second finger.
++    origin: Option<Pos2>,
++    /// The timeout starts only after the first contact leaves `origin`.
++    started_at: Option<f64>,
++    /// The first finger owns the tool until every contact is lifted.
++    tool_owned: bool,
++    /// One-shot fallback if the platform omitted the initial compatibility press.
++    deferred_press: bool,
++}
++
++fn grace_id() -> Id {
++    Id::new("pc-touch-pinch-grace")
++}
++
++fn with_grace(ctx: &Context, f: impl FnOnce(&mut Grace)) {
++    ctx.data_mut(|d| {
++        let mut g = d.get_temp::<Grace>(grace_id()).unwrap_or_default();
++        f(&mut g);
++        d.insert_temp(grace_id(), g);
++    });
++}
++
++/// The first finger already owns this gesture, including while later fingers remain down.
++pub fn tool_owned(ctx: &Context) -> bool {
++    ctx.data(|d| d.get_temp::<Grace>(grace_id()).is_some_and(|g| g.tool_owned))
++}
++
++/// Consume the one-shot deferred press armed when grace ends with a finger still down.
++pub fn take_deferred_press(ctx: &Context) -> bool {
++    let mut taken = false;
++    with_grace(ctx, |g| {
++        taken = g.deferred_press;
++        g.deferred_press = false;
++    });
++    taken
++}
++
++/// Navigation is active this frame if it already was, or a second finger just landed. The lift
++/// frame must still count as navigation so a pointer-up cannot commit the cancelled tool.
++pub fn active_this_frame(was_nav: bool, touches: usize) -> bool {
++    was_nav || touches >= 2
++}
++
++/// Stay in navigation while any finger is still down.
++///
++/// A leftover Primary after the last finger lifts must *not* keep the latch: that previously
++/// delayed or swallowed a rapid second pinch/pan on touch screens.
++pub fn next_latch(nav_this_frame: bool, touches: usize, pointer_down: bool) -> bool {
++    let _ = pointer_down;
++    touches >= 2 || (nav_this_frame && touches > 0)
++}
++
++/// How many fingers are down. egui keeps `active_touches` across frames until an End/Cancel, and
++/// builds `MultiTouchInfo` (hence `multi_touch()`) only from two on, so a lone finger arrives
++/// through the `any_touches()` fallback.
++pub fn touch_count(ctx: &Context) -> usize {
++    ctx.input(|i| i.multi_touch().map_or(usize::from(i.any_touches()), |m| m.num_touches))
++}
++
++fn clear_grace(ctx: &Context) {
++    ctx.data_mut(|d| {
++        d.remove::<Grace>(grace_id());
++    });
++}
++
++/// Update the latch / grace and flag a promoted stroke for commit when navigating.
++///
++/// The first finger is allowed to start a tool during grace. A second finger in that window takes
++/// over navigation and discards the provisional tool; after ownership, a later second finger flags
++/// the live stroke ([`PhotocraftApp::touch_nav_owned`]), which the paint tool's cancel turns into a
++/// real commit when the framework's Blur cancel arrives. The flag is sticky until the cancel
++/// consumes it or the gesture ends: the host's primary release and the framework's cancel can land
++/// in one frame or the next, and no stroke can start while two fingers navigate (the host keeps a
++/// multi-touch frame away from the tool primary), so the flag cannot leak into another gesture.
++/// Lifting while stationary commits the normal release.
++pub fn update(app: &mut PhotocraftApp, ctx: &Context) -> bool {
++    if app.stylus.is_pen() {
++        app.touch_nav = false;
++        app.touch_nav_owned = false;
++        clear_grace(ctx);
++        return false;
++    }
++    let touches = touch_count(ctx);
++    let (pointer_down, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
++    let (lone_start, start_pos) = ctx.input(|i| {
++        let start = i.events.iter().find_map(|event| match event {
++            Event::Touch { phase: TouchPhase::Start, pos, .. } => Some(*pos),
++            _ => None,
++        });
++        (touches == 1 && start.is_some(), start)
++    });
++
++    if touches == 0 && !pointer_down {
++        // All contacts and the Primary are up — drop grace and any flag a promoted stroke left.
++        // If Primary is still down but the platform omitted a touch snapshot this frame, keep
++        // ticking so the fallback press works.
++        app.touch_nav_owned = false;
++        clear_grace(ctx);
++    } else if lone_start && !app.touch_nav {
++        with_grace(ctx, |g| {
++            if !g.tool_owned && g.origin.is_none() {
++                g.origin = start_pos;
++            }
++        });
++    }
++
++    // Keep the grace open while the first finger is still at its origin. Once it moves, start the
++    // short timeout; an idle repaint is requested so the tool press is not lost.
++    let origin = ctx.data(|d| d.get_temp::<Grace>(grace_id()).and_then(|g| g.origin));
++    let first_moved = origin.is_some_and(|origin| {
++        ctx.input(|i| {
++            i.events.iter().any(|event| match event {
++                Event::Touch { phase: TouchPhase::Move, pos, .. } => origin.distance(*pos) > PINCH_GRACE_MOVE_THRESHOLD,
++                _ => false,
++            })
++        })
++    });
++    let mut remaining = None;
++    with_grace(ctx, |g| {
++        // Ownership is latched until lift. Stationary Move reports still differ from
++        // the original contact: they must not rearm grace and replay a tool press.
++        if !g.tool_owned && g.started_at.is_none() && first_moved {
++            g.started_at = Some(now);
++        }
++        if let Some(started_at) = g.started_at {
++            let elapsed = now - started_at;
++            if (0.0..PINCH_GRACE_SECONDS).contains(&elapsed) {
++                remaining = Some(PINCH_GRACE_SECONDS - elapsed);
++            } else {
++                g.started_at = None;
++                g.tool_owned = true;
++                g.deferred_press = pointer_down;
++            }
++        }
++    });
++    if let Some(remaining) = remaining {
++        ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
++    }
++
++    // A second contact always promotes the gesture to navigation. Before tool ownership this
++    // discards the provisional stroke; after ownership it flags the live stroke for commit.
++    let promote_to_nav = touches >= 2 && !app.touch_nav;
++    if promote_to_nav && tool_owned(ctx) {
++        app.touch_nav_owned = true;
++    }
++    // The promotion frame must not abort first: the commit runs when the paint tool's cancel
++    // lands (this frame or the next), and it reads the app's live-stroke bookkeeping — clearing
++    // it here would change what the commit finds.
++    let committing = app.touch_nav_owned;
++    let nav = app.touch_nav || active_this_frame(false, touches);
++    if nav {
++        if !committing {
++            abort_tools(app);
++        }
++        clear_grace(ctx); // multi-touch owns the gesture; no deferred paint after
++    }
++    app.touch_nav = nav && next_latch(nav, touches, pointer_down);
++    nav
++}
++
++/// Drop the in-progress paint bookkeeping without committing it. The tool's own stroke lives in
++/// the craft framework's tool host and ends there (its cancel); this clears the app-level mirrors
++/// so a navigation frame cannot leave a stale trail or preview.
++fn abort_tools(app: &mut PhotocraftApp) {
++    app.live_stroke = None;
++    app.trail = None;
++    app.move_preview = None;
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn touch(id: u64, phase: TouchPhase, x: f32) -> Event {
++        Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(id), phase, pos: egui::pos2(x, 50.0), force: None }
++    }
++
++    #[test]
++    fn a_held_contact_cannot_rearm_the_deferred_press() {
++        let ctx = Context::default();
++        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
++        let mut frame = |time, events| {
++            let mut deferred = false;
++            ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
++                assert!(!update(&mut app, ui.ctx()));
++                deferred |= take_deferred_press(ui.ctx());
++            })
++            .textures_delta
++            .clear();
++            deferred
++        };
++        let pos = egui::pos2(100.0, 50.0);
++        assert!(!frame(
++            0.0,
++            vec![
++                touch(1, TouchPhase::Start, pos.x),
++                Event::PointerMoved(pos),
++                Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }
++            ]
++        ));
++        assert!(!frame(0.01, vec![touch(1, TouchPhase::Move, 110.0)]));
++        assert!(frame(0.07, vec![]), "grace must still provide its one fallback press");
++        for n in 1..30 {
++            assert!(!frame(0.07 + f64::from(n) * 0.04, vec![touch(1, TouchPhase::Move, 110.0)]), "a stationary report after ownership must not restart grace");
++        }
++    }
++
++    #[test]
++    fn a_second_finger_enters_navigation() {
++        assert!(!active_this_frame(false, 0));
++        assert!(!active_this_frame(false, 1));
++        assert!(active_this_frame(false, 2));
++        assert!(active_this_frame(false, 3));
++        assert!(active_this_frame(true, 1));
++        assert!(active_this_frame(true, 0), "the lift frame must still block the tool");
++    }
++
++    #[test]
++    fn latch_holds_while_fingers_remain_not_on_leftover_primary() {
++        assert!(next_latch(true, 2, true));
++        assert!(next_latch(true, 1, true), "the remaining finger still navigates");
++        assert!(!next_latch(true, 0, true), "leftover Primary alone must not keep the latch (blocks consecutive pinch)");
++        assert!(!next_latch(true, 0, false));
++        assert!(!next_latch(false, 1, true));
++        assert!(next_latch(false, 2, true));
++    }
++
++    #[test]
++    fn hostile_counts_never_enter_navigation_from_one_finger() {
++        for n in [0, 1] {
++            assert!(!active_this_frame(false, n));
++            assert!(!next_latch(false, n, false));
++        }
++    }
++}
+\ No newline at end of file
 diff --git a/upstream/photocraft/crates/ui-egui/src/updates_ui.rs b/upstream/photocraft/crates/ui-egui/src/updates_ui.rs
-index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb0f47cb53 100644
+index d73d0f10e9d7b07887ab8868b68325265181a6a5..863f792d182ae0d1c79ee67c4443c1ab4b3cae56 100644
 --- a/upstream/photocraft/crates/ui-egui/src/updates_ui.rs
 +++ b/upstream/photocraft/crates/ui-egui/src/updates_ui.rs
-@@ -4,20 +4,22 @@ use serde_json::Value;
+@@ -4,34 +4,36 @@ use serde_json::Value;
  
  use crate::PhotocraftApp;
  
@@ -596,12 +1010,28 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
      outcome_announced: bool,
  }
  
+ impl Runtime {
+     /// Whether this launch can check for updates.
+     pub(crate) fn available(&self) -> bool {
+-        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+         {
+             self.updater.is_some()
+         }
+-        #[cfg(target_arch = "wasm32")]
++        #[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
+         {
+             false
+         }
+     }
+ }
+ 
 -#[cfg(not(target_arch = "wasm32"))]
 +#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
  fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: impl FnOnce() -> T) -> Option<T> {
      identity.is_some_and(crate::os_window::stable_services_for).then(make)
  }
-@@ -25,20 +27,20 @@ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: i
+@@ -39,20 +41,20 @@ fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: i
  impl Default for Runtime {
      fn default() -> Self {
          Self {
@@ -626,8 +1056,42 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
  pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
      let updater = app.updates_rt.updater.as_mut().ok_or_else(|| {
          if crate::os_window::stable_services_allowed() { "Update checks are not available here" } else { "Nightly updates are managed by ArtCraft Launcher" }
-@@ -48,15 +50,16 @@ pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Valu
-     Ok(serde_json::json!({"status": "checking"}))
+@@ -79,12 +81,15 @@ pub(crate) fn status(app: &PhotocraftApp, params: &Value) -> Result<Value, Strin
+ }
+ 
+ /// Whether an update checker exists: not on the web, and not in a nightly the launcher manages.
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+ fn supported(app: &PhotocraftApp) -> bool {
+     app.updates_rt.updater.is_some()
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
++// The web build and any build without the `self-update` feature (the HarmonyOS shell is
++// store-managed and holds no updater) get the same stub; the gate mirrors `Runtime::available`
++// and the stub `check` below it, so all three configurations resolve.
++#[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
+ fn supported(_app: &PhotocraftApp) -> bool {
+     false
+ }
+@@ -92,7 +97,7 @@ fn supported(_app: &PhotocraftApp) -> bool {
+ /// The `Updater`'s state as `updates.status` words it. A release a check found, or the startup
+ /// check offered, is `available` whether or not its prompt is open (a requested check that finds
+ /// one leaves the updater's own status at `Idle`).
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+ fn result(app: &PhotocraftApp) -> Value {
+     use craft::update::updater::Status;
+     use serde_json::json;
+@@ -119,20 +124,22 @@ fn result(app: &PhotocraftApp) -> Value {
+     }
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
++// Same gate as the `supported` stub above: every configuration resolves one of the two.
++#[cfg(any(target_arch = "wasm32", not(feature = "self-update")))]
+ fn result(_app: &PhotocraftApp) -> Value {
+     serde_json::json!({"status": "idle"})
  }
  
 -/// Update checks need a desktop install.
@@ -646,7 +1110,7 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
  pub(crate) fn tick(app: &mut PhotocraftApp) {
      use craft::update::updater::Status;
      let Some(updater) = app.updates_rt.updater.as_mut() else { return };
-@@ -71,17 +74,17 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
+@@ -147,17 +154,17 @@ pub(crate) fn tick(app: &mut PhotocraftApp) {
      }
  }
  
@@ -669,7 +1133,7 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
  pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
      use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
      use craft::update::updater::{Action, Status};
-@@ -139,19 +142,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
+@@ -215,19 +222,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
  }
  
  /// The updater's installation progress or error line, for `ui.inspect`.
@@ -693,7 +1157,7 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
  pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
      if app.updates_rt.updater.is_none() {
          // The snapshot harness can offer a synthetic release without enabling live checks.
-@@ -172,6 +175,10 @@ pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
+@@ -248,6 +255,10 @@ pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
      app.ui.updates_open = true;
  }
  
@@ -704,7 +1168,7 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -185,7 +192,7 @@ mod tests {
+@@ -261,7 +272,7 @@ mod tests {
      }
  
      #[test]
@@ -713,7 +1177,7 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
      fn a_ui_harness_has_no_updater_even_with_automatic_checks_on() {
          let mut app = app();
          assert!(app.session.prefs().general.automatically_check_updates);
-@@ -195,7 +202,7 @@ mod tests {
+@@ -271,7 +282,7 @@ mod tests {
      }
  
      #[test]
@@ -722,7 +1186,34 @@ index 35ff60bda053caa6d56f7d9a15816e8913b6c247..616d229f5629a462652cf0e3cf7915eb
      fn manual_check_works_when_automatic_checks_are_off_and_opens_status() {
          let (started, checks) = mpsc::channel();
          let started = Mutex::new(started);
-@@ -240,7 +247,7 @@ mod tests {
+@@ -308,7 +319,7 @@ mod tests {
+ 
+     /// `updates.status` reads the checker's state: idle, checking, up to date, available and failed.
+     #[test]
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+     fn updates_status_reports_each_outcome_of_a_check() {
+         let source_for = |outcome: Result<Option<craft::update::Release>, String>| -> craft::update::updater::CheckSource {
+             let outcome = Mutex::new(outcome);
+@@ -393,7 +404,7 @@ mod tests {
+         let by_id = menus::invoke(&mut app, &ctx, "updates.status", serde_json::json!({})).unwrap();
+         assert_eq!(by_id, status_of(&app));
+         assert!(menus::invoke(&mut app, &ctx, "updates.status", serde_json::json!({"x": 1})).is_err());
+-        #[cfg(not(target_arch = "wasm32"))]
++        #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+         {
+             app.updates_rt.updater = None;
+             let none = status_of(&app);
+@@ -404,7 +415,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    #[cfg(not(target_arch = "wasm32"))]
++    #[cfg(all(not(target_arch = "wasm32"), feature = "self-update"))]
+     fn updates_status_polls_through_control_while_update_dialog_is_open() {
+         let mut app = app();
+         let ctx = app.ctx().clone();
+@@ -479,7 +490,7 @@ mod tests {
      }
  }
  
